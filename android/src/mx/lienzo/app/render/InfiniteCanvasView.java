@@ -155,6 +155,9 @@ public final class InfiniteCanvasView extends View {
     private boolean consumeRestOfStylusPress = false;
     private int penHoldPointerId = -1;
     private float penHoldX, penHoldY;
+    private float penHoldFilteredX, penHoldFilteredY;
+    private float penHoldFilteredPathDp = 0f;
+    private float penHoldMinX, penHoldMaxX, penHoldMinY, penHoldMaxY;
     private long penHoldDownMs = 0L;
     private long penHoldBuzzStartMs = 0L;
     private final Runnable penHoldBuzzRunnable;
@@ -229,6 +232,11 @@ public final class InfiniteCanvasView extends View {
     private boolean lassoRotateSnappedPrev = false;
     private float rotateHandleScreenX = -9999f;
     private float rotateHandleScreenY = -9999f;
+    private final float[] cornerHandleScreenX = new float[] { -9999f, -9999f, -9999f, -9999f };
+    private final float[] cornerHandleScreenY = new float[] { -9999f, -9999f, -9999f, -9999f };
+    private float lassoDownScreenX = 0f, lassoDownScreenY = 0f;
+    private boolean lassoDownInsideBox = false;
+    private boolean lassoMoveExceededSlop = false;
     private final Paint rotateHandleIconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rotateBadgeBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rotateBadgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -552,9 +560,9 @@ public final class InfiniteCanvasView extends View {
                 } else if (liveBuffer.isActive()) {
                     if (!shapeSnappedThisStroke) {
                         liveBuffer.appendSample(wx, wy, pressure, timeMs);
-                        // Medir en píxeles de pantalla (independiente del zoom) para no cancelar Pen-Hold SAO
-                        // por micro-temblores de 1 px al estar en zoom bajo (ej. 24 %).
-                        if (Math.hypot(x - penHoldX, y - penHoldY) > PEN_HOLD_SLOP_DP * density) {
+                        // Marcar escritura activa según desplazamiento real en pantalla (independiente del zoom).
+                        float spanDp = Math.max(penHoldMaxX - penHoldMinX, penHoldMaxY - penHoldMinY) / Math.max(0.5f, density);
+                        if (spanDp > 5.5f || penHoldFilteredPathDp > 9.0f) {
                             stylusBridge.setStylusActivelyDrawing(true);
                             if (penHoldArmed) {
                                 cancelPenHoldTimers();
@@ -1136,6 +1144,11 @@ public final class InfiniteCanvasView extends View {
         activeSelection = null;
         lassoInteraction = LASSO_IDLE;
         lassoPtsCount = 0;
+        lassoMoveExceededSlop = false;
+        rotateHandleScreenX = -9999f;
+        rotateHandleScreenY = -9999f;
+        Arrays.fill(cornerHandleScreenX, -9999f);
+        Arrays.fill(cornerHandleScreenY, -9999f);
         resetLassoPreview();
         if (had) {
             if (canvasListener != null) {
@@ -1562,22 +1575,23 @@ public final class InfiniteCanvasView extends View {
                     || (actionMasked == MotionEvent.ACTION_POINTER_UP && actionPointerId == penHoldPointerId);
 
             if (stylusLanding && !saoOverlay.isVisible()) {
-                boolean touchingLassoTransform = false;
+                boolean touchingLassoHandle = false;
                 if (activeTool == Enums.ToolType.LASSO && activeSelection != null && !activeSelection.isEmpty()) {
-                    double wx = camera.screenToWorldX(sx);
-                    double wy = camera.screenToWorldY(sy);
-                    double hitR = Math.max(10.0, (22.0 * density) / Math.max(0.1, camera.getPxPerPt()));
-                    touchingLassoTransform = Math.hypot(sx - rotateHandleScreenX, sy - rotateHandleScreenY) <= 24f * density
-                            || SelectionTransform.hitTestCornerHandle(activeSelection.bounds, wx, wy, hitR) != SelectionTransform.HANDLE_NONE
-                            || activeSelection.bounds.inflated(8.0 / Math.max(0.2, camera.getZoom())).contains(wx, wy);
+                    touchingLassoHandle = Math.hypot(sx - rotateHandleScreenX, sy - rotateHandleScreenY) <= 22f * density
+                            || hitTestCornerHandleScreen(sx, sy) != SelectionTransform.HANDLE_NONE;
                 }
                 cancelPenHoldTimers();
-                if (!touchingLassoTransform) {
+                if (!touchingLassoHandle) {
                     penHoldArmed = true;
                     penHoldBuzzed = false;
                     penHoldPointerId = stylusPtrId;
                     penHoldX = sx;
                     penHoldY = sy;
+                    penHoldFilteredX = sx;
+                    penHoldFilteredY = sy;
+                    penHoldFilteredPathDp = 0f;
+                    penHoldMinX = penHoldMaxX = sx;
+                    penHoldMinY = penHoldMaxY = sy;
                     penHoldDownMs = SystemClock.uptimeMillis();
                     if (penHoldSaoEnabled) {
                         uiHandler.postDelayed(penHoldBuzzRunnable, PEN_HOLD_BUZZ_MS);
@@ -1587,7 +1601,21 @@ public final class InfiniteCanvasView extends View {
                     }
                 }
             } else if (actionMasked == MotionEvent.ACTION_MOVE && penHoldArmed && stylusPtrId == penHoldPointerId) {
-                if (Math.hypot(sx - penHoldX, sy - penHoldY) > PEN_HOLD_SLOP_DP * density) {
+                // Alimentar también muestras históricas de 240 Hz para detectar letras diminutas y rápidas (ej. "o", "e").
+                boolean brokeStillness = false;
+                int hCount = event.getHistorySize();
+                for (int h = 0; h < hCount; h++) {
+                    if (recordPenHoldSampleAndCheckBreak(
+                            event.getHistoricalX(stylusIndex, h),
+                            event.getHistoricalY(stylusIndex, h))) {
+                        brokeStillness = true;
+                        break;
+                    }
+                }
+                if (!brokeStillness && recordPenHoldSampleAndCheckBreak(sx, sy)) {
+                    brokeStillness = true;
+                }
+                if (brokeStillness) {
                     boolean wasBuzzedOrFillRing = penHoldBuzzed || (fillRingVisible && fillRingForStationary);
                     cancelPenHoldTimers();
                     if (wasBuzzedOrFillRing) {
@@ -1711,7 +1739,7 @@ public final class InfiniteCanvasView extends View {
             case MotionEvent.ACTION_POINTER_DOWN: {
                 if (activeSelection != null && !activeSelection.isEmpty()) {
                     // 1. Probar primero el handle circular superior de rotación (girar selección).
-                    if (Math.hypot(sx - rotateHandleScreenX, sy - rotateHandleScreenY) <= 24f * density) {
+                    if (Math.hypot(sx - rotateHandleScreenX, sy - rotateHandleScreenY) <= 22f * density) {
                         lassoPreviewAnchorX = activeSelection.bounds.centerX();
                         lassoPreviewAnchorY = activeSelection.bounds.centerY();
                         lassoPreviewScale = 1.0;
@@ -1723,8 +1751,9 @@ public final class InfiniteCanvasView extends View {
                         lassoInteraction = LASSO_ROTATING;
                         return true;
                     }
-                    double hitRadiusWorld = Math.max(10.0, (22.0 * density) / Math.max(0.1, camera.getPxPerPt()));
-                    int handle = SelectionTransform.hitTestCornerHandle(activeSelection.bounds, wx, wy, hitRadiusWorld);
+                    // 2. Probar las 4 esquinas de escala usando sus coordenadas reales en pantalla
+                    //    (con prioridad para mover cuando el toque cae cerca del centro de una figura chica).
+                    int handle = hitTestCornerHandleScreen(sx, sy);
                     if (handle != SelectionTransform.HANDLE_NONE) {
                         double[] anchor = SelectionTransform.getOppositeAnchor(activeSelection.bounds, handle);
                         double[] corner = SelectionTransform.getHandleCorner(activeSelection.bounds, handle);
@@ -1739,20 +1768,22 @@ public final class InfiniteCanvasView extends View {
                         lassoInteraction = LASSO_SCALING;
                         return true;
                     }
-                    if (activeSelection.bounds.inflated(8.0 / Math.max(0.2, camera.getZoom())).contains(wx, wy)) {
-                        lassoDragStartWorldX = wx;
-                        lassoDragStartWorldY = wy;
-                        lassoPreviewAnchorX = activeSelection.bounds.centerX();
-                        lassoPreviewAnchorY = activeSelection.bounds.centerY();
-                        lassoPreviewScale = 1.0;
-                        lassoPreviewTx = 0.0;
-                        lassoPreviewTy = 0.0;
-                        lassoPreviewRotationRad = 0.0;
-                        lassoInteraction = LASSO_MOVING;
-                        return true;
-                    }
-                    // Toque fuera de la caja seleccionada: limpiar selección e iniciar un lazo nuevo.
-                    clearSelection();
+                    // 3. Opción A: arrastrar desde CUALQUIER zona libre de la pantalla (incluso lejos de la figura)
+                    //    mueve la selección sin taparla; un toque corto sin arrastrar afuera deselecciona.
+                    lassoDownScreenX = sx;
+                    lassoDownScreenY = sy;
+                    lassoDownInsideBox = selectionScreenRect.contains(sx, sy);
+                    lassoMoveExceededSlop = false;
+                    lassoDragStartWorldX = wx;
+                    lassoDragStartWorldY = wy;
+                    lassoPreviewAnchorX = activeSelection.bounds.centerX();
+                    lassoPreviewAnchorY = activeSelection.bounds.centerY();
+                    lassoPreviewScale = 1.0;
+                    lassoPreviewTx = 0.0;
+                    lassoPreviewTy = 0.0;
+                    lassoPreviewRotationRad = 0.0;
+                    lassoInteraction = LASSO_MOVING;
+                    return true;
                 }
 
                 lassoInteraction = LASSO_DRAWING;
@@ -1766,8 +1797,18 @@ public final class InfiniteCanvasView extends View {
                     appendLassoWorldPoint(wx, wy);
                     return true;
                 } else if (lassoInteraction == LASSO_MOVING) {
-                    lassoPreviewTx = wx - lassoDragStartWorldX;
-                    lassoPreviewTy = wy - lassoDragStartWorldY;
+                    if (!lassoMoveExceededSlop) {
+                        if (Math.hypot(sx - lassoDownScreenX, sy - lassoDownScreenY) >= 6.5f * density) {
+                            lassoMoveExceededSlop = true;
+                            // Re-anclar el inicio para que el movimiento empiece sedoso sin salto inicial.
+                            lassoDragStartWorldX = wx;
+                            lassoDragStartWorldY = wy;
+                        }
+                    }
+                    if (lassoMoveExceededSlop) {
+                        lassoPreviewTx = wx - lassoDragStartWorldX;
+                        lassoPreviewTy = wy - lassoDragStartWorldY;
+                    }
                     return true;
                 } else if (lassoInteraction == LASSO_SCALING) {
                     lassoPreviewScale = SelectionTransform.computeUniformScale(
@@ -1806,8 +1847,17 @@ public final class InfiniteCanvasView extends View {
                         clearSelection();
                     }
                     return true;
-                } else if (lassoInteraction == LASSO_MOVING
-                        || lassoInteraction == LASSO_SCALING
+                } else if (lassoInteraction == LASSO_MOVING) {
+                    if (lassoMoveExceededSlop) {
+                        bakeLassoTransformToPage();
+                    } else if (!lassoDownInsideBox) {
+                        // Toque corto fuera de la figura sin arrastrar -> deseleccionar limpiamente.
+                        clearSelection();
+                    }
+                    lassoInteraction = LASSO_IDLE;
+                    resetLassoPreview();
+                    return true;
+                } else if (lassoInteraction == LASSO_SCALING
                         || lassoInteraction == LASSO_ROTATING) {
                     bakeLassoTransformToPage();
                     lassoInteraction = LASSO_IDLE;
@@ -2179,7 +2229,11 @@ public final class InfiniteCanvasView extends View {
         float t = camera.worldToScreenY(Math.min(minY, maxY));
         float b = camera.worldToScreenY(Math.max(minY, maxY));
 
-        selectionScreenRect.set(l - 6f * density, t - 6f * density, r + 6f * density, b + 6f * density);
+        float rawW = r - l;
+        float rawH = b - t;
+        // En figuras pequeñas, despejar visualmente las 4 esquinas hacia afuera para no invadir el centro.
+        float pad = (Math.min(rawW, rawH) < 56f * density) ? (11f * density) : (6f * density);
+        selectionScreenRect.set(l - pad, t - pad, r + pad, b + pad);
         float pivX = camera.worldToScreenX(lassoPreviewAnchorX);
         float pivY = camera.worldToScreenY(lassoPreviewAnchorY);
         float rotDeg = (lassoInteraction == LASSO_ROTATING) ? (float) Math.toDegrees(lassoPreviewRotationRad) : 0f;
@@ -2189,6 +2243,16 @@ public final class InfiniteCanvasView extends View {
         float localRotX = selectionScreenRect.centerX();
         float localRotY = placeBelow ? (selectionScreenRect.bottom + stemLen) : (selectionScreenRect.top - stemLen);
         float localStemY0 = placeBelow ? selectionScreenRect.bottom : selectionScreenRect.top;
+
+        // Guardar coordenadas reales en pantalla de los 4 handles de esquina (NW, NE, SE, SW).
+        cornerHandleScreenX[0] = selectionScreenRect.left;
+        cornerHandleScreenY[0] = selectionScreenRect.top;
+        cornerHandleScreenX[1] = selectionScreenRect.right;
+        cornerHandleScreenY[1] = selectionScreenRect.top;
+        cornerHandleScreenX[2] = selectionScreenRect.right;
+        cornerHandleScreenY[2] = selectionScreenRect.bottom;
+        cornerHandleScreenX[3] = selectionScreenRect.left;
+        cornerHandleScreenY[3] = selectionScreenRect.bottom;
 
         // Actualizar posición real en pantalla del handle de rotación (para hit-test en ACTION_DOWN).
         if (Math.abs(rotDeg) < 0.01f) {
@@ -2301,6 +2365,63 @@ public final class InfiniteCanvasView extends View {
         }
     }
 
+    /**
+     * Evalúa en coordenadas de pantalla si (sx, sy) tocó una de las 4 esquinas de escala.
+     * Acota el radio de esquina cuando la figura es pequeña y prioriza mover si se tocó el centro.
+     */
+    private int hitTestCornerHandleScreen(float sx, float sy) {
+        if (activeSelection == null || activeSelection.isEmpty()) return SelectionTransform.HANDLE_NONE;
+        float boxW = Math.max(1f, selectionScreenRect.width());
+        float boxH = Math.max(1f, selectionScreenRect.height());
+        float hitR = Math.min(18f * density, Math.max(10f * density, Math.min(boxW, boxH) * 0.28f));
+
+        int bestIdx = SelectionTransform.HANDLE_NONE;
+        float bestDist = Float.POSITIVE_INFINITY;
+        for (int i = 0; i < 4; i++) {
+            float d = (float) Math.hypot(sx - cornerHandleScreenX[i], sy - cornerHandleScreenY[i]);
+            if (d <= hitR && d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx != SelectionTransform.HANDLE_NONE && selectionScreenRect.contains(sx, sy)) {
+            float centerDist = (float) Math.hypot(sx - selectionScreenRect.centerX(), sy - selectionScreenRect.centerY());
+            // Si el toque está más cerca del centro que de la esquina, priorizar siempre MOVER.
+            if (centerDist < bestDist * 0.85f) {
+                return SelectionTransform.HANDLE_NONE;
+            }
+        }
+        return bestIdx;
+    }
+
+    /**
+     * Registra un punto del lápiz en pantalla (incluyendo historial 240 Hz) y devuelve true
+     * si el movimiento corresponde a escritura/trazo real (por ejemplo una letra pequeña rápida),
+     * cancelando Pen-Hold SAO antes de que borre la letra.
+     */
+    private boolean recordPenHoldSampleAndCheckBreak(float sx, float sy) {
+        if (sx < penHoldMinX) penHoldMinX = sx;
+        if (sx > penHoldMaxX) penHoldMaxX = sx;
+        if (sy < penHoldMinY) penHoldMinY = sy;
+        if (sy > penHoldMaxY) penHoldMaxY = sy;
+
+        float invD = 1f / Math.max(0.5f, density);
+        float stepDp = (float) Math.hypot(sx - penHoldFilteredX, sy - penHoldFilteredY) * invD;
+        // Ignorar micro-jitter < 1.4 dp al apoyar la punta quieta, pero acumular cualquier trazo real.
+        if (stepDp >= 1.4f) {
+            penHoldFilteredPathDp += stepDp;
+            penHoldFilteredX = sx;
+            penHoldFilteredY = sy;
+        }
+        float netDistDp = (float) Math.hypot(sx - penHoldX, sy - penHoldY) * invD;
+        float spanDp = Math.max(penHoldMaxX - penHoldMinX, penHoldMaxY - penHoldMinY) * invD;
+
+        if (activeTool.isWritingTool()) {
+            return netDistDp > 6.5f || spanDp > 5.5f || penHoldFilteredPathDp > 9.0f;
+        }
+        return netDistDp > 9.5f || penHoldFilteredPathDp > 15.0f;
+    }
+
     private void removeImmediateBounceStrokeIfPresent() {
         if (page == null || lastCommittedStrokeId == null || lastCommittedStrokeBounds == null) return;
         long gapMs = penHoldDownMs - lastCommittedStrokeMs;
@@ -2310,15 +2431,19 @@ public final class InfiniteCanvasView extends View {
         Stroke top = page.getStrokeAt(n - 1);
         if (!top.id.equals(lastCommittedStrokeId)) return;
 
-        double maxSpan = Math.max(lastCommittedStrokeBounds.width(), lastCommittedStrokeBounds.height());
+        // Solo limpiar puntitos accidentales diminutos de rebote (<= 4 muestras y <= 3.5 dp en pantalla);
+        // nunca borrar letras reales pequeñas que el usuario acaba de escribir antes de pensar.
+        if (top.pointCount() > 4) return;
+        double maxSpanWorld = Math.max(lastCommittedStrokeBounds.width(), lastCommittedStrokeBounds.height());
+        double screenSpanDp = (maxSpanWorld * camera.getPxPerPt()) / Math.max(0.5f, density);
         double holdWx = camera.screenToWorldX(penHoldX);
         double holdWy = camera.screenToWorldY(penHoldY);
         double distWorld = Math.hypot(
                 lastCommittedStrokeBounds.centerX() - holdWx,
                 lastCommittedStrokeBounds.centerY() - holdWy);
-        double maxProximity = Math.max(22.0, (24.0 * density) / Math.max(0.1, camera.getPxPerPt()));
+        double maxProximity = Math.max(12.0, (14.0 * density) / Math.max(0.1, camera.getPxPerPt()));
 
-        if (maxSpan <= 18.0 && distWorld <= maxProximity) {
+        if (maxSpanWorld <= 4.5 && screenSpanDp <= 3.5 && distWorld <= maxProximity) {
             page.history.undo(page);
             lastCommittedStrokeId = null;
             lastCommittedStrokeBounds = null;
