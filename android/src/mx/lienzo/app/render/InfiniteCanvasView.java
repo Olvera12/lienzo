@@ -191,6 +191,16 @@ public final class InfiniteCanvasView extends View {
     private final Paint eyedropperFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint eyedropperRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
+    // Previsualización en vivo de figura cerrada durante arrastre ColorDrop desde SAO.
+    private FillRegion colorDropHoverRegion = null;
+    private ColorToken colorDropHoverToken = null;
+    private long lastColorDropProbeMs = 0L;
+    private float lastColorDropProbeX = -9999f;
+    private float lastColorDropProbeY = -9999f;
+    private final Path colorDropHoverPath = new Path();
+    private final Paint colorDropHoverFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint colorDropHoverStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
     // Estado de la herramienta Lazo (v1.1-C — preview GPU 144 Hz sin reconstrucción).
     private static final int LASSO_IDLE = 0;
     private static final int LASSO_DRAWING = 1;
@@ -284,6 +294,11 @@ public final class InfiniteCanvasView extends View {
 
         lassoHandleFillPaint.setStyle(Paint.Style.FILL);
         lassoHandleFillPaint.setColor(0xFFF5EFE3);
+
+        colorDropHoverFillPaint.setStyle(Paint.Style.FILL);
+        colorDropHoverStrokePaint.setStyle(Paint.Style.STROKE);
+        colorDropHoverStrokePaint.setStrokeWidth(2.4f * density);
+        colorDropHoverStrokePaint.setPathEffect(new DashPathEffect(new float[] { 8f * density, 5f * density }, 0f));
 
         this.saoOverlay = new SaoRadialOverlay(density, new SaoRadialOverlay.Callback() {
             @Override
@@ -394,8 +409,19 @@ public final class InfiniteCanvasView extends View {
             }
 
             @Override
+            public void onColorDropHover(ColorToken token, float screenX, float screenY) {
+                updateColorDropHover(token, screenX, screenY);
+            }
+
+            @Override
             public void onColorDropFill(ColorToken token, float dropScreenX, float dropScreenY) {
-                executeFillAtScreenPoint(token, dropScreenX, dropScreenY);
+                executeColorDropFillAtScreenPoint(token, dropScreenX, dropScreenY);
+            }
+
+            @Override
+            public void onColorDropCancelled() {
+                clearColorDropHover();
+                invalidate();
             }
 
             @Override
@@ -678,15 +704,17 @@ public final class InfiniteCanvasView extends View {
             if (page == null || !liveBuffer.isActive()) return;
             Stroke peek = liveBuffer.peekSnapshotStroke();
             ColorToken fillCol = (activeTool == Enums.ToolType.HIGHLIGHTER) ? highlighterColor : penColor;
-            FillRegion fill = ContourFillDetector.buildFillFromClosedStroke(peek, fillCol, 0.28f);
+            float opacity = (activeTool == Enums.ToolType.HIGHLIGHTER) ? Math.max(0.42f, highlighterOpacity) : 0.92f;
+            FillRegion fill = ContourFillDetector.buildFillFromClosedStroke(peek, fillCol, opacity);
             if (fill != null) {
                 page.history.execute(page, new CommandHistory.AddFillCommand(fill));
+                strokeRenderer.startFillRevealAnimation(fill, fill.worldBounds.centerX(), fill.worldBounds.centerY());
                 performHapticFeedback(HapticFeedbackConstants.CONFIRM,
                         HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
                 notifyMessage(R.string.notice_fill_applied);
                 scheduleAutosave(true);
                 notifyHud();
-                invalidate();
+                postInvalidateOnAnimation();
             }
         };
 
@@ -748,6 +776,7 @@ public final class InfiniteCanvasView extends View {
         lastCommittedStrokeId = null;
         lastCommittedStrokeBounds = null;
         saoOverlay.close();
+        clearColorDropHover();
         arbiter.closeSaoExternally();
 
         this.page = newPage;
@@ -904,6 +933,7 @@ public final class InfiniteCanvasView extends View {
 
     public boolean closeSaoIfOpen() {
         if (saoOverlay.isVisible()) {
+            clearColorDropHover();
             arbiter.closeSaoExternally();
             invalidate();
             return true;
@@ -942,11 +972,13 @@ public final class InfiniteCanvasView extends View {
         double wy = camera.screenToWorldY(screenY);
         Rect2D vis = camera.getVisibleWorldRect(Math.max(1, getWidth()), Math.max(1, getHeight()));
         double searchR = Math.hypot(vis.width(), vis.height()) * 0.65;
+        float opacity = (activeTool == Enums.ToolType.HIGHLIGHTER) ? Math.max(0.42f, highlighterOpacity) : 0.92f;
 
         ContourFillDetector.Result res = ContourFillDetector.detectAtPoint(
-                page.getStrokes(), wx, wy, searchR, token, 0.28f);
+                page.getStrokes(), wx, wy, searchR, token, opacity);
         if (res.kind == ContourFillDetector.Kind.CLOSED_POLYGON && res.fillRegion != null) {
             page.history.execute(page, new CommandHistory.AddFillCommand(res.fillRegion));
+            strokeRenderer.startFillRevealAnimation(res.fillRegion, wx, wy);
             performHapticFeedback(HapticFeedbackConstants.CONFIRM,
                     HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
             notifyMessage(R.string.notice_fill_applied);
@@ -960,7 +992,93 @@ public final class InfiniteCanvasView extends View {
         }
         scheduleAutosave(true);
         notifyHud();
-        invalidate();
+        postInvalidateOnAnimation();
+    }
+
+    /**
+     * Evalúa en vivo si la gota de ColorDrop está dentro de una figura completamente sellada
+     * (Smart Shape o contorno hecho a mano) para mostrar un resaltado previo antes de soltar.
+     */
+    private void updateColorDropHover(ColorToken token, float screenX, float screenY) {
+        if (page == null || token == null) {
+            clearColorDropHover();
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        float moved = (float) Math.hypot(screenX - lastColorDropProbeX, screenY - lastColorDropProbeY);
+        if (now - lastColorDropProbeMs < 34L && moved < 10f * density) {
+            postInvalidateOnAnimation();
+            return;
+        }
+        lastColorDropProbeMs = now;
+        lastColorDropProbeX = screenX;
+        lastColorDropProbeY = screenY;
+
+        double wx = camera.screenToWorldX(screenX);
+        double wy = camera.screenToWorldY(screenY);
+        Rect2D vis = camera.getVisibleWorldRect(Math.max(1, getWidth()), Math.max(1, getHeight()));
+        double searchR = Math.hypot(vis.width(), vis.height()) * 0.65;
+        float opacity = (activeTool == Enums.ToolType.HIGHLIGHTER) ? Math.max(0.42f, highlighterOpacity) : 0.92f;
+
+        boolean hadTarget = (colorDropHoverRegion != null);
+        ContourFillDetector.Result res = ContourFillDetector.detectAtPoint(
+                page.getStrokes(), wx, wy, searchR, token, opacity);
+        if (res.kind == ContourFillDetector.Kind.CLOSED_POLYGON && res.fillRegion != null) {
+            colorDropHoverRegion = res.fillRegion;
+            colorDropHoverToken = token;
+            saoOverlay.setColorDropTargetLocked(true);
+            if (!hadTarget) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK,
+                        HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+            }
+        } else {
+            colorDropHoverRegion = null;
+            colorDropHoverToken = token;
+            saoOverlay.setColorDropTargetLocked(false);
+        }
+        postInvalidateOnAnimation();
+    }
+
+    private void clearColorDropHover() {
+        colorDropHoverRegion = null;
+        colorDropHoverToken = null;
+        lastColorDropProbeMs = 0L;
+        lastColorDropProbeX = -9999f;
+        lastColorDropProbeY = -9999f;
+        saoOverlay.setColorDropTargetLocked(false);
+    }
+
+    /**
+     * Ejecuta ColorDrop animado al soltar una gota arrastrada desde SAO.
+     * Solo rellena figuras cerradas (Smart Shapes o dibujos sellados) con onda progresiva
+     * desde el punto de impacto; si el contorno está abierto avisa sin manchar la hoja.
+     */
+    private void executeColorDropFillAtScreenPoint(ColorToken token, float screenX, float screenY) {
+        clearColorDropHover();
+        if (page == null || token == null) return;
+        double wx = camera.screenToWorldX(screenX);
+        double wy = camera.screenToWorldY(screenY);
+        Rect2D vis = camera.getVisibleWorldRect(Math.max(1, getWidth()), Math.max(1, getHeight()));
+        double searchR = Math.hypot(vis.width(), vis.height()) * 0.65;
+        float opacity = (activeTool == Enums.ToolType.HIGHLIGHTER) ? Math.max(0.42f, highlighterOpacity) : 0.92f;
+
+        ContourFillDetector.Result res = ContourFillDetector.detectAtPoint(
+                page.getStrokes(), wx, wy, searchR, token, opacity);
+        if (res.kind == ContourFillDetector.Kind.CLOSED_POLYGON && res.fillRegion != null) {
+            page.history.execute(page, new CommandHistory.AddFillCommand(res.fillRegion));
+            strokeRenderer.startFillRevealAnimation(res.fillRegion, wx, wy);
+            profile.recordRecentColor(token);
+            syncSaoOverlay();
+            performHapticFeedback(HapticFeedbackConstants.CONFIRM,
+                    HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+            notifyMessage(R.string.notice_fill_applied);
+            scheduleAutosave(true);
+            notifyHud();
+            postInvalidateOnAnimation();
+        } else {
+            notifyMessage(R.string.notice_fill_open_contour);
+            invalidate();
+        }
     }
 
     public void clearBackgroundTint() {
@@ -1351,8 +1469,15 @@ public final class InfiniteCanvasView extends View {
 
         // 2. Menú SAO visible: enrutar ciclo táctil completo (arcos continuos + nodos + ColorDrop).
         if (saoOverlay.isVisible()) {
-            float tx = event.getX(actionIndex);
-            float ty = event.getY(actionIndex);
+            // Si el lápiz está activo arrastrando un color o arco, ignorar levantamientos secundarios de palma/dedo.
+            if (hasStylus && saoOverlay.isCapturingDrag()
+                    && (actionMasked == MotionEvent.ACTION_POINTER_DOWN || actionMasked == MotionEvent.ACTION_POINTER_UP)
+                    && actionIndex != stylusIndex) {
+                return true;
+            }
+            int saoIdx = hasStylus ? stylusIndex : actionIndex;
+            float tx = event.getX(saoIdx);
+            float ty = event.getY(saoIdx);
             if (saoOverlay.isCapturingDrag() || saoOverlay.isPointInside(tx, ty)) {
                 saoOverlay.onTouchEvent(actionMasked, tx, ty);
                 invalidate();
@@ -1754,6 +1879,34 @@ public final class InfiniteCanvasView extends View {
             postInvalidateOnAnimation();
         }
 
+        // Z6b: Previsualización en vivo de la figura sellada objetivo mientras arrastras ColorDrop.
+        if (colorDropHoverRegion != null && colorDropHoverToken != null && colorDropHoverRegion.vertexCount() >= 3) {
+            int argb = colorDropHoverToken.resolveArgb(page.theme, false);
+            float pulse = 0.5f + 0.5f * (float) Math.sin(SystemClock.uptimeMillis() * 0.011);
+            colorDropHoverPath.reset();
+            colorDropHoverPath.moveTo(
+                    camera.worldToScreenX(colorDropHoverRegion.originX + colorDropHoverRegion.dx[0]),
+                    camera.worldToScreenY(colorDropHoverRegion.originY + colorDropHoverRegion.dy[0]));
+            for (int i = 1, n = colorDropHoverRegion.vertexCount(); i < n; i++) {
+                colorDropHoverPath.lineTo(
+                        camera.worldToScreenX(colorDropHoverRegion.originX + colorDropHoverRegion.dx[i]),
+                        camera.worldToScreenY(colorDropHoverRegion.originY + colorDropHoverRegion.dy[i]));
+            }
+            colorDropHoverPath.close();
+            int fillA = Math.round(32f + 22f * pulse);
+            int strokeA = Math.round(165f + 70f * pulse);
+            colorDropHoverFillPaint.setColor((fillA << 24) | (argb & 0x00FFFFFF));
+            colorDropHoverStrokePaint.setColor((strokeA << 24) | (argb & 0x00FFFFFF));
+            canvas.drawPath(colorDropHoverPath, colorDropHoverFillPaint);
+            canvas.drawPath(colorDropHoverPath, colorDropHoverStrokePaint);
+            postInvalidateOnAnimation();
+        }
+
+        // Mantener 144 Hz mientras haya ondas progresivas de coloreado activas.
+        if (strokeRenderer.hasActiveFillAnimations()) {
+            postInvalidateOnAnimation();
+        }
+
         // Z7: Menú radial SAO.
         if (saoOverlay.isVisible()) {
             saoOverlay.draw(canvas);
@@ -1813,6 +1966,7 @@ public final class InfiniteCanvasView extends View {
     public void startEyedropperMode() {
         if (page == null || getWidth() <= 0 || getHeight() <= 0) return;
         saoOverlay.close();
+        clearColorDropHover();
         arbiter.closeSaoExternally();
         cancelPenHoldTimers();
         cancelShapeAndFillTimers();

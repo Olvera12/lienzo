@@ -64,6 +64,7 @@ public final class CoreTestRunner {
         testNotebookMetaCoverModesAndDefaults();
         testThickStrokeRoundJoinsAndStraightLineCollinearity();
         testOvershotSquareSmartShapeAndTemplateSpacing();
+        testColorDropSealedSmartShapesOvershootAndOpenShapeRejection();
 
         System.out.println("CoreTestRunner OK: " + passed + " pruebas aprobadas sin fallos.");
     }
@@ -839,6 +840,68 @@ public final class CoreTestRunner {
         assertTrue(Enums.CellSizePreset.SMALL.gridSpacingPt < Enums.CellSizePreset.MEDIUM.gridSpacingPt
                 && Enums.CellSizePreset.MEDIUM.gridSpacingPt < Enums.CellSizePreset.LARGE.gridSpacingPt,
                 "Tamaño de cuadrícula/puntos debe crecer SMALL < MEDIUM < LARGE");
+        passed++;
+    }
+
+    private static void testColorDropSealedSmartShapesOvershootAndOpenShapeRejection() {
+        ColorToken red = ColorToken.literal(0xFFC84B35);
+
+        // 1. Smart Shape rectángulo (cuadrado) -> detectado para ColorDrop en su interior.
+        LiveStrokeBuffer buf = new LiveStrokeBuffer();
+        buf.begin(Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 3.0f, 1.0f, 0, 0, 0.7f, 0L);
+        long t = 0L;
+        for (int i = 1; i <= 10; i++) buf.appendSample(i * 12.0, 0, 0.7f, t += 10L);
+        for (int i = 1; i <= 10; i++) buf.appendSample(120.0, i * 12.0, 0.7f, t += 10L);
+        for (int i = 1; i <= 10; i++) buf.appendSample(120.0 - i * 12.0, 120.0, 0.7f, t += 10L);
+        for (int i = 1; i <= 10; i++) buf.appendSample(0, 120.0 - i * 12.0, 0.7f, t += 10L);
+        SmartShapeRecognizer.Result rectSnap = SmartShapeRecognizer.recognize(buf.sealToStroke());
+        assertTrue(rectSnap.kind == SmartShapeRecognizer.ShapeKind.RECTANGLE, "Cuadrado Smart Shape previo a ColorDrop");
+
+        ContourFillDetector.Result rectFill = ContourFillDetector.detectAtPoint(
+                rectSnap.strokes, 60.0, 60.0, 400.0, red, 0.92f);
+        assertTrue(rectFill.kind == ContourFillDetector.Kind.CLOSED_POLYGON && rectFill.fillRegion != null,
+                "ColorDrop debe detectar cuadrado Smart Shape");
+
+        // 2. Figura a mano sellada con cruce/cola sobrante (overshoot) -> detectada sin cola.
+        buf.begin(Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 3.0f, 1.0f, 0, 0, 0.7f, 0L);
+        t = 0L;
+        for (int i = 1; i <= 10; i++) buf.appendSample(i * 10.0, 0, 0.7f, t += 10L);
+        for (int i = 1; i <= 10; i++) buf.appendSample(100.0, i * 10.0, 0.7f, t += 10L);
+        for (int i = 1; i <= 10; i++) buf.appendSample(100.0 - i * 10.0, 100.0, 0.7f, t += 10L);
+        for (int i = 1; i <= 10; i++) buf.appendSample(0.0, 100.0 - i * 10.0, 0.7f, t += 10L);
+        // Cruza el origen y sigue 35 pt de cola sobrante.
+        for (int i = 1; i <= 5; i++) buf.appendSample(i * 7.0, -i * 2.0, 0.7f, t += 10L);
+        Stroke overshotHand = buf.sealToStroke();
+        ContourFillDetector.Result handFill = ContourFillDetector.detectAtPoint(
+                List.of(overshotHand), 50.0, 50.0, 400.0, red, 0.92f);
+        assertTrue(handFill.kind == ContourFillDetector.Kind.CLOSED_POLYGON && handFill.fillRegion != null,
+                "ColorDrop debe rellenar figura a mano sellada con cola sobrante");
+
+        // 3. Figura abierta en forma de 'C' grande (brecha 80 pt) -> NO debe rellenarse como cerrada.
+        buf.begin(Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 3.0f, 1.0f, 80, 0, 0.7f, 0L);
+        t = 0L;
+        for (int i = 1; i <= 10; i++) buf.appendSample(80.0 - i * 8.0, 0, 0.7f, t += 10L);
+        for (int i = 1; i <= 10; i++) buf.appendSample(0.0, i * 8.0, 0.7f, t += 10L);
+        for (int i = 1; i <= 10; i++) buf.appendSample(i * 8.0, 80.0, 0.7f, t += 10L);
+        Stroke openC = buf.sealToStroke();
+        ContourFillDetector.Result openFill = ContourFillDetector.detectAtPoint(
+                List.of(openC), 40.0, 40.0, 400.0, red, 0.92f);
+        assertTrue(openFill.kind == ContourFillDetector.Kind.BACKGROUND_TINT,
+                "Figura abierta con brecha grande no debe considerarse sellada");
+
+        // 4. Figura multi-trazo cerrada con unión en T (línea vertical apoyada a mitad de dos horizontales).
+        Stroke hTop = new Stroke(UUID.randomUUID(), Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 3.0f, 1f,
+                0, 0, new float[] { 0f, 140f }, new float[] { 0f, 0f }, new float[] { 0.6f, 0.6f }, new int[] { 0, 10 }, 1L);
+        Stroke hBot = new Stroke(UUID.randomUUID(), Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 3.0f, 1f,
+                0, 80, new float[] { 0f, 140f }, new float[] { 0f, 0f }, new float[] { 0.6f, 0.6f }, new int[] { 0, 10 }, 2L);
+        Stroke vLeft = new Stroke(UUID.randomUUID(), Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 3.0f, 1f,
+                20, 2, new float[] { 0f, 0f }, new float[] { 0f, 76f }, new float[] { 0.6f, 0.6f }, new int[] { 0, 10 }, 3L);
+        Stroke vRight = new Stroke(UUID.randomUUID(), Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 3.0f, 1f,
+                110, 2, new float[] { 0f, 0f }, new float[] { 0f, 76f }, new float[] { 0.6f, 0.6f }, new int[] { 0, 10 }, 4L);
+        ContourFillDetector.Result tJointFill = ContourFillDetector.detectAtPoint(
+                List.of(hTop, hBot, vLeft, vRight), 65.0, 40.0, 400.0, red, 0.92f);
+        assertTrue(tJointFill.kind == ContourFillDetector.Kind.CLOSED_POLYGON && tJointFill.fillRegion != null,
+                "Figura multi-trazo sellada con uniones en T debe rellenarse correctamente");
         passed++;
     }
 

@@ -132,7 +132,7 @@ public final class ContourFillDetector {
 
     /** Extrae un polígono simplificado si el trazo cierra por proximidad de extremos o auto-intersección. */
     private static double[][] extractSingleStrokeLoop(Stroke s) {
-        if (s == null || s.pointCount() < 5) return null;
+        if (s == null || s.pointCount() < 4) return null;
         int n = s.pointCount();
         double[] wx = new double[n];
         double[] wy = new double[n];
@@ -144,35 +144,51 @@ public final class ContourFillDetector {
         if (len < 24.0) return null;
 
         double endGap = Math.hypot(wx[n - 1] - wx[0], wy[n - 1] - wy[0]);
-        double maxGap = Math.max(18.0, Math.max(0.16 * len, 2.5 * s.baseWidthPt));
+        // Límite conservador: sella contactos reales a mano (~18..28 pt) sin cerrar falsamente figuras abiertas grandes.
+        double maxGap = Math.max(18.0, Math.min(28.0, 2.5 * s.baseWidthPt + 12.0));
 
         double[] loopX = null;
         double[] loopY = null;
 
-        if (endGap <= maxGap) {
-            loopX = wx;
-            loopY = wy;
-        } else {
-            // Buscar auto-intersección para recortar colas sobrantes (overshoot).
+        // 1. Si los extremos no coinciden exactamente, buscar auto-intersección (cola sobrante / overshoot)
+        //    para recortar el bucle justo en el cruce sin dejar puntas salientes en el relleno.
+        if (endGap > 2.5 && n >= 7) {
             double[] pt = new double[2];
-            outer:
+            int bestSpan = -1;
+            int bestI = -1, bestJ = -1;
+            double bestPx = 0.0, bestPy = 0.0;
             for (int i = 0; i < n - 5; i++) {
                 for (int j = i + 4; j < n - 1; j++) {
                     if (segmentIntersection(wx[i], wy[i], wx[i + 1], wy[i + 1],
                             wx[j], wy[j], wx[j + 1], wy[j + 1], pt)) {
-                        int m = (j - i) + 1;
-                        loopX = new double[m];
-                        loopY = new double[m];
-                        loopX[0] = pt[0];
-                        loopY[0] = pt[1];
-                        for (int k = 1; k < m; k++) {
-                            loopX[k] = wx[i + k];
-                            loopY[k] = wy[i + k];
+                        int span = j - i;
+                        if (span > bestSpan) {
+                            bestSpan = span;
+                            bestI = i;
+                            bestJ = j;
+                            bestPx = pt[0];
+                            bestPy = pt[1];
                         }
-                        break outer;
                     }
                 }
             }
+            if (bestSpan >= 4 && bestSpan >= (int) (n * 0.40)) {
+                int m = bestSpan + 1;
+                loopX = new double[m];
+                loopY = new double[m];
+                loopX[0] = bestPx;
+                loopY[0] = bestPy;
+                for (int k = 1; k < m; k++) {
+                    loopX[k] = wx[bestI + k];
+                    loopY[k] = wy[bestI + k];
+                }
+            }
+        }
+
+        // 2. Si no hubo cruce con cola o el trazo cierra limpio (Smart Shape / contorno exacto), usar el trazo entero.
+        if (loopX == null && endGap <= maxGap) {
+            loopX = wx;
+            loopY = wy;
         }
 
         if (loopX == null || loopX.length < 4) return null;
@@ -201,16 +217,20 @@ public final class ContourFillDetector {
 
     private static final class Seg {
         double x0, y0, x1, y1;
-        Seg(double x0, double y0, double x1, double y1) {
+        int strokeIdx;
+        Seg(double x0, double y0, double x1, double y1, int strokeIdx) {
             this.x0 = x0; this.y0 = y0; this.x1 = x1; this.y1 = y1;
+            this.strokeIdx = strokeIdx;
         }
     }
 
     private static double[][] extractPlanarFace(List<Stroke> strokes, double qx, double qy, double gapSnapPt) {
         List<Seg> rawSegs = new ArrayList<>();
+        // Cada extremo guarda {x, y, strokeIdx} para permitir uniones extremo-extremo y extremo-segmento (en T).
         List<double[]> endpoints = new ArrayList<>();
 
-        for (Stroke s : strokes) {
+        for (int si = 0; si < strokes.size(); si++) {
+            Stroke s = strokes.get(si);
             int n = s.pointCount();
             if (n < 2) continue;
             double[] wx = new double[n];
@@ -224,17 +244,19 @@ public final class ContourFillDetector {
             double[] sy = simp[1];
             for (int i = 0; i < sx.length - 1 && rawSegs.size() < MAX_PLANAR_SEGMENTS; i++) {
                 if (Math.hypot(sx[i + 1] - sx[i], sy[i + 1] - sy[i]) > 0.5) {
-                    rawSegs.add(new Seg(sx[i], sy[i], sx[i + 1], sy[i + 1]));
+                    rawSegs.add(new Seg(sx[i], sy[i], sx[i + 1], sy[i + 1], si));
                 }
             }
             if (sx.length >= 2) {
-                endpoints.add(new double[] { sx[0], sy[0] });
-                endpoints.add(new double[] { sx[sx.length - 1], sy[sy.length - 1] });
+                endpoints.add(new double[] { sx[0], sy[0], si });
+                endpoints.add(new double[] { sx[sx.length - 1], sy[sy.length - 1], si });
             }
         }
         if (rawSegs.size() < 3) return null;
 
-        // Puenteo conservador de brechas pequeñas entre extremos cercanos.
+        int originalSegCount = rawSegs.size();
+
+        // Puenteo conservador de brechas pequeñas entre extremos cercanos (punta con punta).
         double snapSq = gapSnapPt * gapSnapPt;
         for (int i = 0; i < endpoints.size(); i++) {
             double[] a = endpoints.get(i);
@@ -242,8 +264,40 @@ public final class ContourFillDetector {
                 double[] b = endpoints.get(j);
                 double dSq = (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]);
                 if (dSq > 0.25 && dSq <= snapSq && rawSegs.size() < MAX_PLANAR_SEGMENTS) {
-                    rawSegs.add(new Seg(a[0], a[1], b[0], b[1]));
+                    rawSegs.add(new Seg(a[0], a[1], b[0], b[1], -1));
                 }
+            }
+        }
+
+        // Puenteo de uniones en "T" (extremo de un trazo casi tocando el cuerpo de otro trazo).
+        double tSnapSq = Math.min(snapSq, Math.max(64.0, gapSnapPt * gapSnapPt * 0.85));
+        for (int i = 0; i < endpoints.size() && rawSegs.size() < MAX_PLANAR_SEGMENTS; i++) {
+            double[] ep = endpoints.get(i);
+            int epStroke = (int) ep[2];
+            double bestDSq = tSnapSq;
+            double bestPx = 0.0, bestPy = 0.0;
+            boolean found = false;
+            for (int j = 0; j < originalSegCount; j++) {
+                Seg seg = rawSegs.get(j);
+                if (seg.strokeIdx == epStroke) continue;
+                double vx = seg.x1 - seg.x0;
+                double vy = seg.y1 - seg.y0;
+                double lenSq = vx * vx + vy * vy;
+                if (lenSq < 1e-6) continue;
+                double t = ((ep[0] - seg.x0) * vx + (ep[1] - seg.y0) * vy) / lenSq;
+                if (t <= 0.02 || t >= 0.98) continue;
+                double px = seg.x0 + t * vx;
+                double py = seg.y0 + t * vy;
+                double dSq = (ep[0] - px) * (ep[0] - px) + (ep[1] - py) * (ep[1] - py);
+                if (dSq > 0.25 && dSq <= bestDSq) {
+                    bestDSq = dSq;
+                    bestPx = px;
+                    bestPy = py;
+                    found = true;
+                }
+            }
+            if (found) {
+                rawSegs.add(new Seg(ep[0], ep[1], bestPx, bestPy, -1));
             }
         }
 

@@ -39,7 +39,9 @@ public final class SaoRadialOverlay {
         void onCommitEraserRadius(float radiusPt);
         void onSelectOpacity(float opacity);
         void onSetEraserPrecisionMode(boolean precisionMode);
+        void onColorDropHover(ColorToken token, float screenX, float screenY);
         void onColorDropFill(ColorToken token, float dropScreenX, float dropScreenY);
+        void onColorDropCancelled();
         void onRequestCustomColorPicker();
         void onRequestEyedropper();
         void onRequestClose();
@@ -80,6 +82,7 @@ public final class SaoRadialOverlay {
     private RadialNode pendingNode = null;
     private float downX, downY;
     private boolean colorDropActive = false;
+    private boolean colorDropTargetLocked = false;
     private ColorToken colorDropToken = null;
     private float colorDropX, colorDropY;
 
@@ -238,11 +241,16 @@ public final class SaoRadialOverlay {
     }
 
     public boolean isCapturingDrag() {
-        return visible && (arcController.isCapturing() || colorDropActive);
+        return visible && (arcController.isCapturing() || colorDropActive || pendingNode != null);
     }
 
     public boolean isAnimating() {
-        return visible && (SystemClock.uptimeMillis() - openStartMs) < ANIM_DURATION_MS;
+        return visible && ((SystemClock.uptimeMillis() - openStartMs) < ANIM_DURATION_MS || colorDropActive);
+    }
+
+    /** Indica si la gota de ColorDrop está actualmente sobre una figura cerrada válida. */
+    public void setColorDropTargetLocked(boolean locked) {
+        this.colorDropTargetLocked = locked;
     }
 
     public void open(float requestedX, float requestedY, int viewW, int viewH,
@@ -266,6 +274,7 @@ public final class SaoRadialOverlay {
         this.paletteExpanded = false;
         this.pendingNode = null;
         this.colorDropActive = false;
+        this.colorDropTargetLocked = false;
         this.colorDropToken = null;
         this.arcController.resetCapture();
         this.visible = true;
@@ -278,6 +287,7 @@ public final class SaoRadialOverlay {
         this.paletteExpanded = false;
         this.pendingNode = null;
         this.colorDropActive = false;
+        this.colorDropTargetLocked = false;
         this.colorDropToken = null;
         this.arcController.resetCapture();
     }
@@ -324,20 +334,29 @@ public final class SaoRadialOverlay {
                 if (colorDropActive) {
                     colorDropX = x;
                     colorDropY = y;
+                    if (colorDropToken != null) {
+                        callback.onColorDropHover(colorDropToken, x, y);
+                    }
                     return true;
                 }
                 if (pendingNode != null) {
                     double moved = Math.hypot(x - downX, y - downY);
-                    // Arrastrar el núcleo de Color o un color reciente inicia ColorDrop Fill instantáneo.
-                    if ((pendingNode.kind == 0 || pendingNode.kind == 2) && moved > 20f * effDensity) {
+                    // Arrastrar el núcleo de Color, cualquier color reciente o cualquier color de la paleta expandida
+                    // inicia el ColorDrop animado para soltar sobre figuras cerradas.
+                    boolean isColorNode = (pendingNode.kind == 0 || pendingNode.kind == 2 || pendingNode.kind == 3);
+                    if (isColorNode && moved > 14f * effDensity) {
                         colorDropActive = true;
+                        colorDropTargetLocked = false;
                         colorDropToken = (pendingNode.kind == 0) ? activeColor : pendingNode.token;
                         colorDropX = x;
                         colorDropY = y;
                         pendingNode = null;
+                        if (colorDropToken != null) {
+                            callback.onColorDropHover(colorDropToken, x, y);
+                        }
                         return true;
                     }
-                    if (moved > 16f * effDensity) {
+                    if (!isColorNode && moved > 16f * effDensity) {
                         pendingNode = null;
                     }
                     return true;
@@ -355,11 +374,14 @@ public final class SaoRadialOverlay {
                 if (colorDropActive) {
                     ColorToken dropTok = colorDropToken;
                     colorDropActive = false;
+                    colorDropTargetLocked = false;
                     colorDropToken = null;
-                    float distFromCenter = (float) Math.hypot(x - centerX, y - centerY);
-                    if (dropTok != null && distFromCenter > OUTER_RADIUS_DP * 0.65f * effDensity) {
+                    double draggedDist = Math.hypot(x - downX, y - downY);
+                    if (dropTok != null && draggedDist > 18f * effDensity) {
                         callback.onColorDropFill(dropTok, x, y);
                         callback.onRequestClose();
+                    } else {
+                        callback.onColorDropCancelled();
                     }
                     return true;
                 }
@@ -382,7 +404,11 @@ public final class SaoRadialOverlay {
                     commitCurrentArcValue();
                     arcController.resetCapture();
                 }
+                if (colorDropActive) {
+                    callback.onColorDropCancelled();
+                }
                 colorDropActive = false;
+                colorDropTargetLocked = false;
                 colorDropToken = null;
                 pendingNode = null;
                 return true;
@@ -478,8 +504,8 @@ public final class SaoRadialOverlay {
 
         float tRaw = Math.min(1f, (SystemClock.uptimeMillis() - openStartMs) / (float) ANIM_DURATION_MS);
         float t = 1f - (1f - tRaw) * (1f - tRaw) * (1f - tRaw);
-        // Atenuar SAO durante ColorDrop para que el usuario vea claramente dónde suelta el color.
-        float dim = colorDropActive ? 0.22f : 1.0f;
+        // Atenuar SAO casi por completo durante ColorDrop para ver con claridad las figuras del lienzo.
+        float dim = colorDropActive ? 0.12f : 1.0f;
         float effAlpha = t * dim;
 
         float outerR = OUTER_RADIUS_DP * effDensity;
@@ -506,14 +532,35 @@ public final class SaoRadialOverlay {
         }
         canvas.restore();
 
-        // Gota flotante de ColorDrop bajo la punta mientras el usuario arrastra el color sobre el lienzo.
+        // Gota flotante de ColorDrop con mira de precisión en la punta y burbuja de color elevada.
         if (colorDropActive && colorDropToken != null) {
             int col = colorDropToken.resolveArgb(activeTheme, false);
-            float dr = 18f * baseDensity;
+            float bubbleR = (colorDropTargetLocked ? 18.5f : 16.0f) * baseDensity;
+            float liftY = Math.max(bubbleR + 10f * baseDensity, colorDropY - 32f * baseDensity);
+
+            // Pulso sutil si estamos apuntando dentro de una figura completamente sellada.
+            if (colorDropTargetLocked) {
+                float pulse = 0.5f + 0.5f * (float) Math.sin(SystemClock.uptimeMillis() * 0.012);
+                swatchPaint.setColor((0x38 << 24) | (col & 0x00FFFFFF));
+                canvas.drawCircle(colorDropX, colorDropY, (10f + 5f * pulse) * baseDensity, swatchPaint);
+            }
+
+            // Burbuja superior con el color arrastrado + doble aro de contraste (visible en papel claro u oscuro).
+            swatchPaint.setColor(0x66000000);
+            canvas.drawCircle(colorDropX, liftY + 2f * baseDensity, bubbleR + 2.5f * baseDensity, swatchPaint);
             swatchPaint.setColor(col);
-            canvas.drawCircle(colorDropX, colorDropY, dr, swatchPaint);
+            canvas.drawCircle(colorDropX, liftY, bubbleR, swatchPaint);
+
+            accentStroke.setColor(colorDropTargetLocked ? 0xFFFFFBF6 : 0xFFE5DDD2);
             accentStroke.setAlpha(255);
-            canvas.drawCircle(colorDropX, colorDropY, dr + 2f * baseDensity, accentStroke);
+            canvas.drawCircle(colorDropX, liftY, bubbleR + 1.2f * baseDensity, accentStroke);
+            accentStroke.setColor(ColorToken.ACCENT_TERRACOTTA);
+
+            // Mira exacta en el punto de caída (no tapada por la burbuja de color).
+            swatchPaint.setColor(col);
+            canvas.drawCircle(colorDropX, colorDropY, 3.5f * baseDensity, swatchPaint);
+            strokeHairline.setAlpha(245);
+            canvas.drawCircle(colorDropX, colorDropY, 6.0f * baseDensity, strokeHairline);
         }
     }
 

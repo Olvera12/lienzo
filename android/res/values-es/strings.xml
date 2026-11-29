@@ -187,4 +187,5 @@
     <string name="notice_color_picked">Color copiado de la hoja.</string>
     <string name="menu_custom_color">Paleta de color libre</string>
     <string name="menu_eyedropper">Gotero (copiar color)</string>
+    <string name="notice_fill_open_contour">Suelta el color dentro de una figura cerrada.</string>
 </resources>

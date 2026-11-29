@@ -7,8 +7,10 @@ import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.os.SystemClock;
 import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
@@ -25,6 +27,7 @@ import mx.lienzo.core.model.Stroke;
 import mx.lienzo.core.model.TextBox;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Set;
 import java.util.UUID;
 
@@ -84,10 +87,33 @@ public final class StrokeCanvasRenderer {
     private final StrokeMesher.RibbonMesh scratchMesh = new StrokeMesher.RibbonMesh();
     private final Path livePath = new Path();
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint fillWavePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint fillWaveRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pencilPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Matrix shaderMatrix = new Matrix();
     private final TextPaint textPaint = new TextPaint(
             Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG);
+
+    // Animaciones progresivas de coloreado (ColorDrop) activas en pantalla a 144 Hz.
+    private final HashMap<UUID, FillRevealAnim> activeFillAnims = new HashMap<>();
+    private final int[] waveColorsScratch = new int[4];
+    private final float[] waveStopsScratch = new float[] { 0f, 0.76f, 0.90f, 1.0f };
+
+    private static final class FillRevealAnim {
+        final double originWorldX;
+        final double originWorldY;
+        final float maxRadiusWorld;
+        final long startMs;
+        final long durationMs;
+
+        FillRevealAnim(double originWorldX, double originWorldY, float maxRadiusWorld, long startMs, long durationMs) {
+            this.originWorldX = originWorldX;
+            this.originWorldY = originWorldY;
+            this.maxRadiusWorld = maxRadiusWorld;
+            this.startMs = startMs;
+            this.durationMs = durationMs;
+        }
+    }
 
     private final ArrayList<Stroke> visibleStrokes = new ArrayList<>(256);
     private final ArrayList<FillRegion> visibleFills = new ArrayList<>(64);
@@ -136,6 +162,8 @@ public final class StrokeCanvasRenderer {
 
     public StrokeCanvasRenderer() {
         fillPaint.setStyle(Paint.Style.FILL);
+        fillWavePaint.setStyle(Paint.Style.FILL);
+        fillWaveRimPaint.setStyle(Paint.Style.STROKE);
         pencilPaint.setStyle(Paint.Style.FILL);
         pencilPaint.setFilterBitmap(true);
     }
@@ -145,6 +173,28 @@ public final class StrokeCanvasRenderer {
         fillPathCache.evictAll();
         pencilShaderCache.evictAll();
         textLayoutCache.evictAll();
+        activeFillAnims.clear();
+    }
+
+    /** Inicia una animación progresiva radial de coloreado desde el punto donde se soltó la gota. */
+    public void startFillRevealAnimation(FillRegion fill, double originWorldX, double originWorldY) {
+        if (fill == null || fill.vertexCount() < 3) return;
+        double maxDist = 12.0;
+        for (int i = 0, n = fill.vertexCount(); i < n; i++) {
+            double vx = fill.originX + fill.dx[i];
+            double vy = fill.originY + fill.dy[i];
+            double d = Math.hypot(vx - originWorldX, vy - originWorldY);
+            if (d > maxDist) maxDist = d;
+        }
+        float maxRadius = (float) (maxDist * 1.12);
+        long durMs = Math.max(360L, Math.min(580L, 320L + (long) (maxRadius * 0.48f)));
+        activeFillAnims.put(fill.id, new FillRevealAnim(
+                originWorldX, originWorldY, maxRadius, SystemClock.uptimeMillis(), durMs));
+    }
+
+    /** Indica si queda alguna animación de coloreado en curso (para pedir siguiente frame a 144 Hz). */
+    public boolean hasActiveFillAnimations() {
+        return !activeFillAnims.isEmpty();
     }
 
     /** Mide con StaticLayout la altura real en pt de una caja de texto (usado al crear/editar). */
@@ -222,10 +272,11 @@ public final class StrokeCanvasRenderer {
         double camY = camera.getCamY();
 
         // Z2: Regiones de relleno vectorial (FillRegion, detrás de Resaltador y Tinta).
+        boolean allowRevealAnims = (liveBuffer != null && !forcePrintableLight);
         for (int i = 0, n = visibleFills.size(); i < n; i++) {
             FillRegion f = visibleFills.get(i);
             if (selectionPreview != null && selectionPreview.fillIds.contains(f.id)) continue;
-            drawFillRegion(canvas, f, camX, camY, scale, theme, forcePrintableLight);
+            drawFillRegion(canvas, f, camX, camY, scale, theme, forcePrintableLight, allowRevealAnims);
         }
 
         // Z3: Pasada de Resaltador (seco + húmedo).
@@ -276,7 +327,7 @@ public final class StrokeCanvasRenderer {
             for (int i = 0, n = page.fillCount(); i < n; i++) {
                 FillRegion f = page.getFillAt(i);
                 if (selectionPreview.fillIds.contains(f.id)) {
-                    drawFillRegion(canvas, f, camX, camY, scale, theme, forcePrintableLight);
+                    drawFillRegion(canvas, f, camX, camY, scale, theme, forcePrintableLight, false);
                 }
             }
             for (int i = 0, n = page.strokeCount(); i < n; i++) {
@@ -297,7 +348,7 @@ public final class StrokeCanvasRenderer {
 
     private void drawFillRegion(
             Canvas canvas, FillRegion fill, double camX, double camY,
-            float scale, Enums.ThemeId theme, boolean forcePrintableLight) {
+            float scale, Enums.ThemeId theme, boolean forcePrintableLight, boolean allowRevealAnims) {
         Path p = fillPathCache.get(fill.id);
         if (p == null) {
             p = new Path();
@@ -310,10 +361,55 @@ public final class StrokeCanvasRenderer {
             fillPathCache.put(fill.id, p);
         }
 
-        fillPaint.setColor(fill.color.resolveWithOpacity(theme, forcePrintableLight, fill.opacity));
+        int resolvedColor = fill.color.resolveWithOpacity(theme, forcePrintableLight, fill.opacity);
         float tx = (float) ((fill.originX - camX) * scale);
         float ty = (float) ((fill.originY - camY) * scale);
 
+        FillRevealAnim anim = allowRevealAnims ? activeFillAnims.get(fill.id) : null;
+        if (anim != null) {
+            long elapsed = SystemClock.uptimeMillis() - anim.startMs;
+            if (elapsed >= anim.durationMs) {
+                activeFillAnims.remove(fill.id);
+                anim = null;
+            } else {
+                float t = Math.max(0f, Math.min(1f, elapsed / (float) anim.durationMs));
+                // Curva orgánica ease-out cúbica con frente suave húmedo expandiéndose desde la gota.
+                float inv = 1f - t;
+                float eased = 1f - inv * inv * inv;
+                float curR = Math.max(2.5f, anim.maxRadiusWorld * (0.05f + 0.95f * eased));
+
+                float localCx = (float) (anim.originWorldX - fill.originX);
+                float localCy = (float) (anim.originWorldY - fill.originY);
+                int baseAlpha = Color.alpha(resolvedColor);
+                int rgb = resolvedColor & 0x00FFFFFF;
+
+                waveColorsScratch[0] = resolvedColor;
+                waveColorsScratch[1] = resolvedColor;
+                waveColorsScratch[2] = (Math.round(baseAlpha * 0.84f) << 24) | rgb;
+                waveColorsScratch[3] = rgb; // alfa = 0 en el borde exterior del frente
+
+                fillWavePaint.setShader(new RadialGradient(
+                        localCx, localCy, curR, waveColorsScratch, waveStopsScratch, Shader.TileMode.CLAMP));
+
+                canvas.save();
+                canvas.translate(tx, ty);
+                canvas.scale(scale, scale);
+                canvas.clipPath(p);
+                canvas.drawCircle(localCx, localCy, curR, fillWavePaint);
+
+                // Sutil brillo de frente líquido que desaparece suavemente al llegar a los bordes.
+                int rimAlpha = Math.round(92f * inv * (baseAlpha / 255f));
+                if (rimAlpha > 2) {
+                    fillWaveRimPaint.setColor((rimAlpha << 24) | 0x00FFFBF6);
+                    fillWaveRimPaint.setStrokeWidth(Math.max(1.2f, Math.min(6.0f, curR * 0.045f)));
+                    canvas.drawCircle(localCx, localCy, curR * 0.86f, fillWaveRimPaint);
+                }
+                canvas.restore();
+                return;
+            }
+        }
+
+        fillPaint.setColor(resolvedColor);
         canvas.save();
         canvas.translate(tx, ty);
         canvas.scale(scale, scale);
