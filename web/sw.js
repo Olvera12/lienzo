@@ -5,7 +5,7 @@
  * - Responde desde red cuando hay conexión (para recibir actualizaciones al instante)
  *   y cae automáticamente a caché cuando el iPad está sin internet.
  */
-const CACHE_NAME = 'lienzo-pwa-v1.2.0-1';
+const CACHE_NAME = 'lienzo-pwa-v1.2.0-2';
 
 const PRECACHE_ASSETS = [
   './',

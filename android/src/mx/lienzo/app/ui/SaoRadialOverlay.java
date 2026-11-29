@@ -14,14 +14,13 @@ import mx.lienzo.core.model.Enums;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Menú radial interactivo estilo SAO v1.1 dibujado directamente sobre el Canvas acelerado (144 Hz).
  *
  * Anatomía concéntrica sin solapamientos (radio máx. 160 dp, auto-escalado en pantalla dividida):
  * - Núcleo central (r = 30 dp): Color activo; toque expande paleta, arrastre hacia el lienzo ejecuta
- *   relleno vectorial instantáneo (ColorDrop Fill); al arrastrar un arco muestra vista previa 1:1.
+ *   relleno vectorial instantáneo (ColorDrop Fill). Muestra la herramienta y su grosor en vivo.
  * - Anillo interior izquierdo (r = 82 dp): últimos 6 colores guardados (toque selecciona, arrastre ColorDrop).
  * - Anillo interior derecho (r = 82 dp): 5 herramientas (Pluma, Lápiz, Resaltador, Borrador, Lazo).
  * - Arco deslizable continuo SUPERIOR (-145° a -35°): grosor continuo de escritura (auto-activa escritura).
@@ -46,10 +45,10 @@ public final class SaoRadialOverlay {
 
     public static final float[] HIGHLIGHTER_OPACITIES = new float[] { 0.24f, 0.36f, 0.50f };
 
-    private static final float OUTER_RADIUS_DP = 160f;
-    private static final float CORE_RADIUS_DP = 30f;
-    private static final float INNER_RING_DP = 82f;
-    private static final float CONTEXT_RING_DP = 136f;
+    private static final float OUTER_RADIUS_DP = 172f;
+    private static final float CORE_RADIUS_DP = 31f;
+    private static final float INNER_RING_DP = 90f;
+    private static final float CONTEXT_RING_DP = 146f;
     private static final long ANIM_DURATION_MS = 165L;
 
     private final Callback callback;
@@ -105,8 +104,9 @@ public final class SaoRadialOverlay {
     private final Paint swatchPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint lassoGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint iconFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint valuePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final SaoToolPreview toolPreview = new SaoToolPreview();
     private final Path iconPath = new Path();
     private final RectF scratchRect = new RectF();
     private final RectF arcRect = new RectF();
@@ -163,13 +163,10 @@ public final class SaoRadialOverlay {
 
         lassoGlyphPaint.setStyle(Paint.Style.STROKE);
         lassoGlyphPaint.setStrokeCap(Paint.Cap.ROUND);
+        iconFillPaint.setStyle(Paint.Style.FILL);
 
         labelPaint.setTextAlign(Paint.Align.CENTER);
         labelPaint.setColor(0xFFD8D3CA);
-
-        valuePaint.setTextAlign(Paint.Align.CENTER);
-        valuePaint.setFakeBoldText(true);
-        valuePaint.setColor(0xFFFFFBF6);
 
         applyScaledPaintMetrics();
     }
@@ -528,13 +525,10 @@ public final class SaoRadialOverlay {
                 draggingWrite ? 11.5f * effDensity : 9.0f * effDensity,
                 0xFFF5EFE3, draggingWrite ? ColorToken.ACCENT_TERRACOTTA : 0xFF5A544D, a255);
 
-        double topIconRad = Math.toRadians(-157.0);
-        iconPaint.setColor(activeTool.isWritingTool() ? 0xFFF5EFE3 : 0xFFA59E94);
-        iconPaint.setAlpha(a255);
-        drawToolGlyph(canvas, activeWritingTool,
-                centerX + (float) Math.cos(topIconRad) * sliderR,
-                centerY + (float) Math.sin(topIconRad) * sliderR,
-                7.5f * effDensity);
+        double topIconRad = Math.toRadians(-160.0);
+        float topIx = centerX + (float) Math.cos(topIconRad) * sliderR;
+        float topIy = centerY + (float) Math.sin(topIconRad) * sliderR;
+        drawArcBadge(canvas, topIx, topIy, activeWritingTool, activeTool.isWritingTool(), a255);
 
         // 2. Arco INFERIOR: Tamaño base de Borrador (+145° a +35°, izq->der).
         float uErase = SaoArcController.widthPtToNormalized(Enums.ToolType.PRECISION_ERASER, eraserRadiusPt);
@@ -556,13 +550,23 @@ public final class SaoRadialOverlay {
                 draggingErase ? 11.5f * effDensity : 9.0f * effDensity,
                 0xFFF28C74, 0xFF5E261B, a255);
 
-        double botIconRad = Math.toRadians(157.0);
-        iconPaint.setColor(activeTool.isEraserTool() ? 0xFFF28C74 : 0xFFB08479);
-        iconPaint.setAlpha(a255);
-        drawToolGlyph(canvas, Enums.ToolType.PRECISION_ERASER,
-                centerX + (float) Math.cos(botIconRad) * sliderR,
-                centerY + (float) Math.sin(botIconRad) * sliderR,
-                7.5f * effDensity);
+        double botIconRad = Math.toRadians(160.0);
+        float botIx = centerX + (float) Math.cos(botIconRad) * sliderR;
+        float botIy = centerY + (float) Math.sin(botIconRad) * sliderR;
+        Enums.ToolType erGlyph = precisionEraserMode ? Enums.ToolType.PRECISION_ERASER : Enums.ToolType.STROKE_ERASER;
+        drawArcBadge(canvas, botIx, botIy, erGlyph, activeTool.isEraserTool(), a255);
+    }
+
+    /** Dibuja una insignia circular limpia al extremo de cada arco para identificar Escritura y Borrador. */
+    private void drawArcBadge(Canvas canvas, float cx, float cy, Enums.ToolType tool, boolean active, int alpha) {
+        float r = 12.5f * effDensity;
+        nodeFillPaint.setColor(active ? 0xFF3A2721 : 0xFF262320);
+        nodeFillPaint.setAlpha(alpha);
+        canvas.drawCircle(cx, cy, r, nodeFillPaint);
+        canvas.drawCircle(cx, cy, r, active ? accentStroke : strokeHairline);
+        iconPaint.setColor(active ? 0xFFFFFBF6 : 0xFFB8B2A8);
+        iconPaint.setAlpha(alpha);
+        drawToolGlyph(canvas, tool, cx, cy, 7.6f * effDensity);
     }
 
     private void drawSliderThumb(Canvas canvas, float x, float y, float r, int fillColor, int ringColor, int alpha) {
@@ -576,66 +580,47 @@ public final class SaoRadialOverlay {
     private void drawNode(Canvas canvas, RadialNode n, float alphaScale) {
         int a255 = (int) (255 * alphaScale);
         if (n.kind == 0) {
-            ringBgPaint.setAlpha(a255);
-            canvas.drawCircle(n.x, n.y, n.r, ringBgPaint);
-
             SaoArcController.ArcId activeDrag = arcController.getCapturedArc();
-            if (activeDrag == SaoArcController.ArcId.WRITING_WIDTH) {
-                int resolved = activeColor.resolveArgb(activeTheme, false);
-                swatchPaint.setColor((a255 << 24) | (resolved & 0x00FFFFFF));
-                float previewR = Math.max(2f * effDensity, Math.min(n.r - 5f * effDensity, writingWidthPt * 1.15f * effDensity));
-                canvas.drawCircle(n.x, n.y, previewR, swatchPaint);
-                accentStroke.setAlpha(a255);
-                canvas.drawCircle(n.x, n.y, n.r, accentStroke);
-
-                valuePaint.setAlpha(a255);
-                String name = activeWritingTool == Enums.ToolType.HIGHLIGHTER ? lblHighlighter
-                        : (activeWritingTool == Enums.ToolType.PENCIL ? lblPencil : lblPen);
-                canvas.drawText(String.format(Locale.US, "%s · %.1f pt", name, writingWidthPt),
-                        n.x, n.y + n.r + 13f * effDensity, valuePaint);
-            } else if (activeDrag == SaoArcController.ArcId.ERASER_SIZE) {
-                float previewR = Math.max(4f * effDensity, Math.min(n.r - 4f * effDensity, eraserRadiusPt * 0.72f * effDensity));
-                eraserArcPaint.setAlpha(a255);
-                float savedW = eraserArcPaint.getStrokeWidth();
-                eraserArcPaint.setStrokeWidth(2.2f * effDensity);
-                canvas.drawCircle(n.x, n.y, previewR, eraserArcPaint);
-                eraserArcPaint.setStrokeWidth(savedW);
-
-                accentStroke.setAlpha(a255);
-                canvas.drawCircle(n.x, n.y, n.r, accentStroke);
-
-                valuePaint.setAlpha(a255);
-                canvas.drawText(String.format(Locale.US, "%s · %.0f pt", lblEraser, eraserRadiusPt),
-                        n.x, n.y + n.r + 13f * effDensity, valuePaint);
-            } else {
+            accentStroke.setAlpha(a255);
+            if (paletteExpanded) {
+                ringBgPaint.setAlpha(a255);
+                canvas.drawCircle(n.x, n.y, n.r, ringBgPaint);
                 int resolved = activeColor.resolveArgb(activeTheme, false);
                 swatchPaint.setColor((a255 << 24) | (resolved & 0x00FFFFFF));
                 canvas.drawCircle(n.x, n.y, n.r - 5.5f * effDensity, swatchPaint);
-
-                accentStroke.setAlpha(a255);
-                canvas.drawCircle(n.x, n.y, n.r, paletteExpanded ? accentStroke : strokeHairline);
-
+            } else {
+                Enums.ToolType previewTool = activeTool;
+                if (activeDrag == SaoArcController.ArcId.WRITING_WIDTH) {
+                    previewTool = activeWritingTool;
+                } else if (activeDrag == SaoArcController.ArcId.ERASER_SIZE) {
+                    previewTool = precisionEraserMode ? Enums.ToolType.PRECISION_ERASER : Enums.ToolType.STROKE_ERASER;
+                }
+                int ink = previewTool == Enums.ToolType.HIGHLIGHTER
+                        ? activeColor.resolveWithOpacity(activeTheme, false, activeOpacity)
+                        : activeColor.resolveArgb(activeTheme, false);
+                float size = previewTool.isEraserTool() ? eraserRadiusPt : writingWidthPt;
+                toolPreview.draw(canvas, n.x, n.y, n.r, a255, previewTool, ink, size, labelForTool(previewTool));
+            }
+            boolean adjusting = arcController.isCapturing();
+            canvas.drawCircle(n.x, n.y, n.r, paletteExpanded || adjusting ? accentStroke : strokeHairline);
+            if (!adjusting) {
                 labelPaint.setAlpha(a255);
                 labelPaint.setColor(0xFFECEAE4);
                 canvas.drawText(lblColor, n.x, n.y + n.r + 12f * effDensity, labelPaint);
             }
         } else if (n.kind == 1) {
             boolean selected = n.tool.isEraserTool() ? activeTool.isEraserTool() : (n.tool == activeTool);
-            nodeFillPaint.setColor(selected ? 0xFF3A2721 : 0xFF282624);
+            nodeFillPaint.setColor(selected ? 0xFF3E2620 : 0xFF282522);
             nodeFillPaint.setAlpha(a255);
             canvas.drawCircle(n.x, n.y, n.r, nodeFillPaint);
             canvas.drawCircle(n.x, n.y, n.r, selected ? accentStroke : strokeHairline);
 
-            iconPaint.setColor(selected ? 0xFFF5EFE3 : 0xFFC7C1B8);
+            iconPaint.setColor(selected ? 0xFFFFFBF6 : 0xFFD0C9BE);
             iconPaint.setAlpha(a255);
-            drawToolGlyph(canvas, n.tool, n.x, n.y, n.r * 0.48f);
-
-            // Mostrar etiqueta breve del modo seleccionado para mantener el anillo limpio y legible en ES/EN.
-            if (selected) {
-                labelPaint.setAlpha(a255);
-                labelPaint.setColor(0xFFF5EFE3);
-                canvas.drawText(labelForTool(n.tool), n.x, n.y + n.r + 10.5f * effDensity, labelPaint);
-            }
+            Enums.ToolType glyph = n.tool.isEraserTool() && !precisionEraserMode
+                    ? Enums.ToolType.STROKE_ERASER : n.tool;
+            // Escala amplia (58 % del radio) y sin texto duplicado debajo para evitar solapamientos.
+            drawToolGlyph(canvas, glyph, n.x, n.y, n.r * 0.58f);
         } else if (n.kind == 2 || n.kind == 3) {
             boolean selected = activeColor.equals(n.token);
             int resolved = n.token.resolveArgb(activeTheme, false);
@@ -660,18 +645,17 @@ public final class SaoRadialOverlay {
             swatchPaint.setColor(resolved);
             canvas.drawCircle(n.x, n.y, n.r * 0.58f, swatchPaint);
         } else if (n.kind == 6) {
+            // Botón circular con dibujo real de borrador (Precisión vs Trazo) en la bahía contextual.
             boolean selected = (n.boolFlag == precisionEraserMode);
-            float pillW = 24f * effDensity;
-            float pillH = 13.5f * effDensity;
-            scratchRect.set(n.x - pillW, n.y - pillH, n.x + pillW, n.y + pillH);
-            nodeFillPaint.setColor(selected ? 0xFFC84B35 : 0xFF2B2825);
+            nodeFillPaint.setColor(selected ? 0xFFC84B35 : 0xFF2A2724);
             nodeFillPaint.setAlpha(a255);
-            canvas.drawRoundRect(scratchRect, pillH, pillH, nodeFillPaint);
-            canvas.drawRoundRect(scratchRect, pillH, pillH, selected ? accentStroke : strokeHairline);
-            labelPaint.setAlpha(a255);
-            labelPaint.setColor(selected ? 0xFFFFFBF6 : 0xFFC8C2B8);
-            canvas.drawText(n.boolFlag ? lblPrecShort : lblStrokeShort,
-                    n.x, n.y + 3.5f * effDensity, labelPaint);
+            canvas.drawCircle(n.x, n.y, n.r, nodeFillPaint);
+            canvas.drawCircle(n.x, n.y, n.r, selected ? accentStroke : strokeHairline);
+
+            iconPaint.setColor(selected ? 0xFFFFFBF6 : 0xFFD0C9BE);
+            iconPaint.setAlpha(a255);
+            Enums.ToolType erIcon = n.boolFlag ? Enums.ToolType.PRECISION_ERASER : Enums.ToolType.STROKE_ERASER;
+            drawToolGlyph(canvas, erIcon, n.x, n.y, n.r * 0.56f);
         }
     }
 
@@ -684,56 +668,18 @@ public final class SaoRadialOverlay {
     }
 
     private void drawToolGlyph(Canvas canvas, Enums.ToolType tool, float cx, float cy, float s) {
-        iconPath.reset();
-        if (tool == Enums.ToolType.PEN) {
-            iconPath.moveTo(cx - s * 0.7f, cy + s * 0.7f);
-            iconPath.lineTo(cx + s * 0.65f, cy - s * 0.65f);
-            iconPath.moveTo(cx - s * 0.7f, cy + s * 0.7f);
-            iconPath.lineTo(cx - s * 0.2f, cy + s * 0.55f);
-            iconPath.lineTo(cx + s * 0.75f, cy - s * 0.4f);
-            iconPath.lineTo(cx + s * 0.4f, cy - s * 0.75f);
-            iconPath.lineTo(cx - s * 0.55f, cy + s * 0.2f);
-            iconPath.close();
-            canvas.drawPath(iconPath, iconPaint);
-        } else if (tool == Enums.ToolType.PENCIL) {
-            // Lápiz de grafito hexagonal con punta afilada y banda de madera.
-            iconPath.moveTo(cx - s * 0.72f, cy + s * 0.72f);
-            iconPath.lineTo(cx - s * 0.18f, cy + s * 0.56f);
-            iconPath.lineTo(cx + s * 0.72f, cy - s * 0.34f);
-            iconPath.lineTo(cx + s * 0.34f, cy - s * 0.72f);
-            iconPath.lineTo(cx - s * 0.56f, cy + s * 0.18f);
-            iconPath.close();
-            iconPath.moveTo(cx - s * 0.52f, cy + s * 0.16f);
-            iconPath.lineTo(cx - s * 0.16f, cy + s * 0.52f);
-            iconPath.moveTo(cx + s * 0.16f, cy - s * 0.52f);
-            iconPath.lineTo(cx + s * 0.52f, cy - s * 0.16f);
-            canvas.drawPath(iconPath, iconPaint);
-        } else if (tool == Enums.ToolType.HIGHLIGHTER) {
-            iconPath.moveTo(cx - s * 0.7f, cy + s * 0.65f);
-            iconPath.lineTo(cx - s * 0.1f, cy + s * 0.65f);
-            iconPath.lineTo(cx + s * 0.7f, cy - s * 0.15f);
-            iconPath.lineTo(cx + s * 0.15f, cy - s * 0.7f);
-            iconPath.lineTo(cx - s * 0.65f, cy + s * 0.1f);
-            iconPath.close();
-            canvas.drawPath(iconPath, iconPaint);
-        } else if (tool == Enums.ToolType.LASSO) {
-            // Bucle punteado estilo lazo con nudo inferior.
-            lassoGlyphPaint.setColor(iconPaint.getColor());
-            lassoGlyphPaint.setAlpha(iconPaint.getAlpha());
-            scratchRect.set(cx - s * 0.72f, cy - s * 0.58f, cx + s * 0.72f, cy + s * 0.36f);
-            canvas.drawOval(scratchRect, lassoGlyphPaint);
-            canvas.drawLine(cx - s * 0.1f, cy + s * 0.36f, cx + s * 0.35f, cy + s * 0.78f, iconPaint);
-        } else {
-            iconPath.moveTo(cx - s * 0.65f, cy + s * 0.25f);
-            iconPath.lineTo(cx + s * 0.15f, cy - s * 0.55f);
-            iconPath.lineTo(cx + s * 0.7f, cy);
-            iconPath.lineTo(cx - s * 0.05f, cy + s * 0.65f);
-            iconPath.lineTo(cx - s * 0.45f, cy + s * 0.65f);
-            iconPath.close();
-            iconPath.moveTo(cx - s * 0.65f, cy + s * 0.68f);
-            iconPath.lineTo(cx + s * 0.7f, cy + s * 0.68f);
-            canvas.drawPath(iconPath, iconPaint);
+        VectorIcons.Icon glyph;
+        switch (tool) {
+            case PEN: glyph = VectorIcons.Icon.PEN; break;
+            case PENCIL: glyph = VectorIcons.Icon.PENCIL; break;
+            case HIGHLIGHTER: glyph = VectorIcons.Icon.HIGHLIGHTER; break;
+            case LASSO: glyph = VectorIcons.Icon.LASSO; break;
+            case STROKE_ERASER: glyph = VectorIcons.Icon.ERASER_STROKE; break;
+            default: glyph = VectorIcons.Icon.ERASER_PRECISION; break;
         }
+        lassoGlyphPaint.setColor(iconPaint.getColor());
+        iconFillPaint.setColor(iconPaint.getColor());
+        VectorIcons.drawIcon(canvas, glyph, cx, cy, s, iconPaint, lassoGlyphPaint, iconFillPaint, iconPath, scratchRect);
     }
 
     private void rebuildNodes() {
@@ -767,9 +713,9 @@ public final class SaoRadialOverlay {
             return;
         }
 
-        // 1. Anillo interior derecho: 5 herramientas principales con holgura >= 7 dp entre sí.
+        // 1. Anillo interior derecho: 5 herramientas principales con holgura real >= 9.5 dp entre sí.
         float modeR = INNER_RING_DP * effDensity;
-        float modeNodeR = 17.5f * effDensity;
+        float modeNodeR = 20.0f * effDensity;
         Enums.ToolType[] tools = new Enums.ToolType[] {
             Enums.ToolType.PEN,
             Enums.ToolType.PENCIL,
@@ -777,7 +723,7 @@ public final class SaoRadialOverlay {
             Enums.ToolType.PRECISION_ERASER,
             Enums.ToolType.LASSO
         };
-        double[] toolAngles = new double[] { -60.0, -30.0, 0.0, 30.0, 60.0 };
+        double[] toolAngles = new double[] { -64.0, -32.0, 0.0, 32.0, 64.0 };
         for (int i = 0; i < tools.length; i++) {
             double rad = Math.toRadians(toolAngles[i]);
             RadialNode tn = new RadialNode();
@@ -793,7 +739,7 @@ public final class SaoRadialOverlay {
         // 2. Anillo interior izquierdo: últimos 6 colores guardados (toque selecciona, arrastre ColorDrop).
         int recentCount = Math.min(6, recentColors.size());
         float recentR = INNER_RING_DP * effDensity;
-        float recentNodeR = 14.0f * effDensity;
+        float recentNodeR = 14.5f * effDensity;
         double startDeg = 122.0;
         double endDeg = 238.0;
         for (int i = 0; i < recentCount; i++) {
@@ -809,7 +755,7 @@ public final class SaoRadialOverlay {
             nodes.add(rn);
         }
 
-        // 3. Bahía contextual derecha (-18°..+18°).
+        // 3. Bahía contextual derecha (-16°..+16°).
         float ctxR = CONTEXT_RING_DP * effDensity;
         if (activeTool == Enums.ToolType.HIGHLIGHTER) {
             for (int i = 0; i < HIGHLIGHTER_OPACITIES.length; i++) {
@@ -821,24 +767,24 @@ public final class SaoRadialOverlay {
                 on.value = HIGHLIGHTER_OPACITIES[i];
                 on.x = centerX + (float) Math.cos(rad) * ctxR;
                 on.y = centerY + (float) Math.sin(rad) * ctxR;
-                on.r = 13.5f * effDensity;
+                on.r = 14.0f * effDensity;
                 nodes.add(on);
             }
         } else if (activeTool.isEraserTool()) {
             RadialNode precNode = new RadialNode();
             precNode.kind = 6;
             precNode.boolFlag = true;
-            precNode.x = centerX + (float) Math.cos(Math.toRadians(-13.0)) * ctxR;
-            precNode.y = centerY + (float) Math.sin(Math.toRadians(-13.0)) * ctxR;
-            precNode.r = 18f * effDensity;
+            precNode.x = centerX + (float) Math.cos(Math.toRadians(-15.0)) * ctxR;
+            precNode.y = centerY + (float) Math.sin(Math.toRadians(-15.0)) * ctxR;
+            precNode.r = 16.5f * effDensity;
             nodes.add(precNode);
 
             RadialNode strokeNode = new RadialNode();
             strokeNode.kind = 6;
             strokeNode.boolFlag = false;
-            strokeNode.x = centerX + (float) Math.cos(Math.toRadians(13.0)) * ctxR;
-            strokeNode.y = centerY + (float) Math.sin(Math.toRadians(13.0)) * ctxR;
-            strokeNode.r = 18f * effDensity;
+            strokeNode.x = centerX + (float) Math.cos(Math.toRadians(15.0)) * ctxR;
+            strokeNode.y = centerY + (float) Math.sin(Math.toRadians(15.0)) * ctxR;
+            strokeNode.r = 16.5f * effDensity;
             nodes.add(strokeNode);
         }
     }
@@ -853,6 +799,5 @@ public final class SaoRadialOverlay {
         lassoGlyphPaint.setStrokeWidth(1.8f * effDensity);
         lassoGlyphPaint.setPathEffect(new DashPathEffect(new float[] { 3.5f * effDensity, 2.5f * effDensity }, 0f));
         labelPaint.setTextSize(9.5f * effDensity);
-        valuePaint.setTextSize(10.5f * effDensity);
     }
 }

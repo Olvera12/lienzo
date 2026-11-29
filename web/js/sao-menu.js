@@ -78,27 +78,27 @@ export class SaoRadialMenu {
   }
 
   getToolNodes() {
-    const x = this.cx - this.radius - 52;
-    const step = 46;
+    const x = this.cx - this.radius - 58;
+    const step = 52;
     const startY = this.cy - step * 2;
     return TOOL_LIST.map((item, idx) => ({
       ...item,
       x,
       y: startY + idx * step,
-      r: 20
+      r: 23
     }));
   }
 
   getColorNodes() {
     const colors = this.state?.recentColors || [];
-    const x = this.cx + this.radius + 52;
-    const step = 40;
+    const x = this.cx + this.radius + 58;
+    const step = 42;
     const startY = this.cy - ((colors.length - 1) * step) * 0.5;
     return colors.map((token, idx) => ({
       token,
       x,
       y: startY + idx * step,
-      r: 16
+      r: 17
     }));
   }
 
@@ -390,73 +390,74 @@ export class SaoRadialMenu {
 
   drawMiniToolGlyph(ctx, tool, cx, cy, color, isStrokeEraser) {
     ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1.22, 1.22);
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
-    ctx.lineWidth = 1.8;
+    ctx.lineWidth = 1.75;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     if (tool === ToolType.PEN || tool === ToolType.PENCIL) {
       ctx.beginPath();
-      ctx.moveTo(cx - 7, cy + 7);
-      ctx.lineTo(cx - 4, cy + 1);
-      ctx.lineTo(cx + 5, cy - 8);
-      ctx.lineTo(cx + 8, cy - 5);
-      ctx.lineTo(cx - 1, cy + 4);
+      ctx.moveTo(-7, 7);
+      ctx.lineTo(-4, 1);
+      ctx.lineTo(5, -8);
+      ctx.lineTo(8, -5);
+      ctx.lineTo(-1, 4);
       ctx.closePath();
       ctx.stroke();
       if (tool === ToolType.PENCIL) {
         ctx.beginPath();
-        ctx.moveTo(cx + 2, cy - 5);
-        ctx.lineTo(cx + 5, cy - 2);
+        ctx.moveTo(2, -5);
+        ctx.lineTo(5, -2);
         ctx.stroke();
       }
     } else if (tool === ToolType.HIGHLIGHTER) {
       ctx.beginPath();
-      ctx.moveTo(cx - 6, cy + 5);
-      ctx.lineTo(cx + 3, cy - 6);
-      ctx.lineTo(cx + 7, cy - 2);
-      ctx.lineTo(cx - 2, cy + 7);
+      ctx.moveTo(-6, 5);
+      ctx.lineTo(3, -6);
+      ctx.lineTo(7, -2);
+      ctx.lineTo(-2, 7);
       ctx.closePath();
       ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(cx - 7, cy + 9);
-      ctx.lineTo(cx + 7, cy + 9);
+      ctx.moveTo(-7, 9);
+      ctx.lineTo(7, 9);
       ctx.stroke();
     } else if (tool === ToolType.PRECISION_ERASER) {
-      // Dibujo real de borrador (punto preciso vs línea punteada de trazo completo).
       ctx.beginPath();
-      ctx.moveTo(cx - 7, cy + 2);
-      ctx.lineTo(cx + 1, cy - 6);
-      ctx.lineTo(cx + 7, cy);
-      ctx.lineTo(cx + 1, cy + 6);
-      ctx.lineTo(cx - 4, cy + 6);
+      ctx.moveTo(-7, 2);
+      ctx.lineTo(1, -6);
+      ctx.lineTo(7, 0);
+      ctx.lineTo(1, 6);
+      ctx.lineTo(-4, 6);
       ctx.closePath();
       ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(cx - 2, cy - 3);
-      ctx.lineTo(cx + 3, cy + 2);
+      ctx.moveTo(-2, -3);
+      ctx.lineTo(3, 2);
       ctx.stroke();
       if (isStrokeEraser) {
         ctx.setLineDash([2.5, 2]);
         ctx.beginPath();
-        ctx.moveTo(cx - 7, cy + 9);
-        ctx.lineTo(cx + 7, cy + 9);
+        ctx.moveTo(-7, 9);
+        ctx.lineTo(7, 9);
         ctx.stroke();
         ctx.setLineDash([]);
       } else {
         ctx.beginPath();
-        ctx.arc(cx + 6.5, cy + 6.5, 2.2, 0, Math.PI * 2);
+        ctx.arc(6.5, 6.5, 2.2, 0, Math.PI * 2);
         ctx.fill();
       }
     } else if (tool === ToolType.LASSO) {
       ctx.setLineDash([3, 2.5]);
       ctx.beginPath();
-      ctx.ellipse(cx, cy - 1, 7, 5, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, -1, 7, 5, 0, 0, Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.beginPath();
-      ctx.moveTo(cx - 1, cy + 4);
-      ctx.lineTo(cx + 3, cy + 8.5);
+      ctx.moveTo(-1, 4);
+      ctx.lineTo(3, 8.5);
       ctx.stroke();
     }
     ctx.restore();
