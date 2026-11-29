@@ -685,6 +685,7 @@ public final class InfiniteCanvasView extends View {
             penHoldBuzzed = false;
             consumeRestOfStylusPress = true;
             cancelShapeAndFillTimers();
+            abortLiveLassoInteraction();
             arbiter.cancelAndOpenSaoExternally(penHoldX, penHoldY);
             removeImmediateBounceStrokeIfPresent();
             performHapticFeedback(HapticFeedbackConstants.CONFIRM,
@@ -698,6 +699,7 @@ public final class InfiniteCanvasView extends View {
             penHoldBuzzStartMs = SystemClock.uptimeMillis();
             cancelShapeAndFillTimers();
             abortProvisionalInk();
+            abortLiveLassoInteraction();
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
                     HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
             uiHandler.postDelayed(penHoldOpenRunnable, PEN_HOLD_OPEN_MS - PEN_HOLD_BUZZ_MS);
@@ -961,6 +963,9 @@ public final class InfiniteCanvasView extends View {
     public boolean closeSaoIfOpen() {
         if (saoOverlay.isVisible()) {
             clearColorDropHover();
+            cancelPenHoldTimers();
+            consumeRestOfStylusPress = false;
+            penHoldPointerId = -1;
             arbiter.closeSaoExternally();
             invalidate();
             return true;
@@ -1486,6 +1491,11 @@ public final class InfiniteCanvasView extends View {
         }
 
         // 1. PRIORIDAD ABSOLUTA M3b: consumir el resto del toque si ya disparó SAO o abortó tras vibración.
+        // Un ACTION_DOWN completamente nuevo jamás pertenece a la pulsación anterior: limpiar el candado siempre.
+        if (actionMasked == MotionEvent.ACTION_DOWN) {
+            consumeRestOfStylusPress = false;
+            penHoldPointerId = -1;
+        }
         if (consumeRestOfStylusPress) {
             if (actionMasked == MotionEvent.ACTION_UP
                     || actionMasked == MotionEvent.ACTION_CANCEL
@@ -1533,29 +1543,8 @@ public final class InfiniteCanvasView extends View {
             }
         }
 
-        // 3. Herramienta Lazo activa (1 puntero de lápiz o 1 dedo si Finger-Lock está desactivado).
-        // Si hay 2+ dedos, delegar directamente a GestureArbiter para conservar Pan/Zoom en todo momento.
-        if (activeTool == Enums.ToolType.LASSO && page != null) {
-            boolean twoOrMoreFingers = (event.getPointerCount() >= 2 && !hasStylus);
-            if (twoOrMoreFingers) {
-                abortLiveLassoInteraction();
-            } else if (hasStylus || (!isFingerLockEnabled() && event.getPointerCount() == 1)) {
-                int idx = hasStylus ? stylusIndex : 0;
-                float lx = event.getX(idx);
-                float ly = event.getY(idx);
-                if (hasStylus) {
-                    lastStylusScreenX = lx;
-                    lastStylusScreenY = ly;
-                    lastStylusSeenMs = SystemClock.uptimeMillis();
-                }
-                if (handleLassoTouch(actionMasked, lx, ly)) {
-                    invalidate();
-                    return true;
-                }
-            }
-        }
-
-        // 4. Seguimiento del lápiz real (incluye palma apoyada en índice 0) y Pen-Hold SAO / Relleno 2.0 s.
+        // 3. Seguimiento del lápiz real (incluye palma apoyada en índice 0) y Pen-Hold SAO / Relleno 2.0 s.
+        // Se evalúa ANTES del Lazo para que mantener la punta quieta también despliegue SAO cuando Lazo está activo.
         if (hasStylus) {
             int stylusPtrId = event.getPointerId(stylusIndex);
             float sx = event.getX(stylusIndex);
@@ -1573,19 +1562,29 @@ public final class InfiniteCanvasView extends View {
                     || (actionMasked == MotionEvent.ACTION_POINTER_UP && actionPointerId == penHoldPointerId);
 
             if (stylusLanding && !saoOverlay.isVisible()) {
-                penHoldArmed = true;
-                penHoldBuzzed = false;
-                penHoldPointerId = stylusPtrId;
-                penHoldX = sx;
-                penHoldY = sy;
-                penHoldDownMs = SystemClock.uptimeMillis();
+                boolean touchingLassoTransform = false;
+                if (activeTool == Enums.ToolType.LASSO && activeSelection != null && !activeSelection.isEmpty()) {
+                    double wx = camera.screenToWorldX(sx);
+                    double wy = camera.screenToWorldY(sy);
+                    double hitR = Math.max(10.0, (22.0 * density) / Math.max(0.1, camera.getPxPerPt()));
+                    touchingLassoTransform = Math.hypot(sx - rotateHandleScreenX, sy - rotateHandleScreenY) <= 24f * density
+                            || SelectionTransform.hitTestCornerHandle(activeSelection.bounds, wx, wy, hitR) != SelectionTransform.HANDLE_NONE
+                            || activeSelection.bounds.inflated(8.0 / Math.max(0.2, camera.getZoom())).contains(wx, wy);
+                }
                 cancelPenHoldTimers();
-                penHoldArmed = true;
-                if (penHoldSaoEnabled) {
-                    uiHandler.postDelayed(penHoldBuzzRunnable, PEN_HOLD_BUZZ_MS);
-                } else {
-                    // Sin Pen-Hold SAO: mantener quieto 2.0 s dispara Relleno vectorial / tinte de fondo.
-                    uiHandler.postDelayed(stationaryFillWarnRunnable, FILL_WARN_MS);
+                if (!touchingLassoTransform) {
+                    penHoldArmed = true;
+                    penHoldBuzzed = false;
+                    penHoldPointerId = stylusPtrId;
+                    penHoldX = sx;
+                    penHoldY = sy;
+                    penHoldDownMs = SystemClock.uptimeMillis();
+                    if (penHoldSaoEnabled) {
+                        uiHandler.postDelayed(penHoldBuzzRunnable, PEN_HOLD_BUZZ_MS);
+                    } else if (activeTool != Enums.ToolType.LASSO) {
+                        // Sin Pen-Hold SAO: mantener quieto 2.0 s dispara Relleno vectorial / tinte de fondo.
+                        uiHandler.postDelayed(stationaryFillWarnRunnable, FILL_WARN_MS);
+                    }
                 }
             } else if (actionMasked == MotionEvent.ACTION_MOVE && penHoldArmed && stylusPtrId == penHoldPointerId) {
                 if (Math.hypot(sx - penHoldX, sy - penHoldY) > PEN_HOLD_SLOP_DP * density) {
@@ -1615,6 +1614,23 @@ public final class InfiniteCanvasView extends View {
 
         if (penHoldBuzzed || (fillRingVisible && fillRingForStationary)) {
             return true;
+        }
+
+        // 4. Herramienta Lazo activa (1 puntero de lápiz o 1 dedo si Finger-Lock está desactivado).
+        // Si hay 2+ dedos, delegar directamente a GestureArbiter para conservar Pan/Zoom en todo momento.
+        if (activeTool == Enums.ToolType.LASSO && page != null) {
+            boolean twoOrMoreFingers = (event.getPointerCount() >= 2 && !hasStylus);
+            if (twoOrMoreFingers) {
+                abortLiveLassoInteraction();
+            } else if (hasStylus || (!isFingerLockEnabled() && event.getPointerCount() == 1)) {
+                int idx = hasStylus ? stylusIndex : 0;
+                float lx = event.getX(idx);
+                float ly = event.getY(idx);
+                if (handleLassoTouch(actionMasked, lx, ly)) {
+                    invalidate();
+                    return true;
+                }
+            }
         }
 
         // 5. Drenar muestras históricas 240 Hz usando stylusIndex real.
