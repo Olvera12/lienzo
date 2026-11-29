@@ -156,4 +156,11 @@
     <string name="onboarding_slide4_body">Pause 0.5 s to snap lines and shapes. Hold 2.0 s or drop a color from SAO to fill closed shapes.</string>
     <string name="onboarding_slide5_title">Lasso, Voice &amp; Panels covers</string>
     <string name="onboarding_slide5_body">Scale selections from the corners, dictate notes offline, and dress notebooks with photos, drawings, or clean folders.</string>
+
+    <!-- v1.2.1: Barra lateral estilo Panels y búsqueda -->
+    <string name="library_search_hint">Search notebooks…</string>
+    <string name="library_section_libraries">Libraries</string>
+    <string name="library_section_actions">Actions</string>
+    <string name="library_filter_all">All notebooks</string>
+    <string name="library_filter_recent">Recent</string>
 </resources>

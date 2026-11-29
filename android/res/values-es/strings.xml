@@ -156,4 +156,11 @@
     <string name="onboarding_slide4_body">Pausa 0.5 s para perfeccionar figuras y flechas. Mantén 2.0 s o suelta un color desde SAO para rellenar.</string>
     <string name="onboarding_slide5_title">Lazo, Voz y portadas estilo Panels</string>
     <string name="onboarding_slide5_body">Escala selecciones desde las esquinas, dicta notas sin conexión y personaliza portadas con foto, dibujo o carpeta limpia.</string>
+
+    <!-- v1.2.1: Barra lateral estilo Panels y búsqueda -->
+    <string name="library_search_hint">Buscar libretas…</string>
+    <string name="library_section_libraries">Libretas</string>
+    <string name="library_section_actions">Acciones</string>
+    <string name="library_filter_all">Todas las libretas</string>
+    <string name="library_filter_recent">Recientes</string>
 </resources>

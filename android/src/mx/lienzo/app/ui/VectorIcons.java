@@ -38,7 +38,10 @@ public final class VectorIcons {
         ERASER_STROKE,
         LASSO,
         PHOTO,
-        GUIDE
+        GUIDE,
+        SEARCH,
+        LIBRARY,
+        CLOCK
     }
 
     private VectorIcons() {
@@ -48,6 +51,7 @@ public final class VectorIcons {
     public static final class IconView extends View {
         private Icon icon;
         private final float density;
+        private int preferredSizePx;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint dashedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -58,6 +62,7 @@ public final class VectorIcons {
             super(context);
             this.icon = icon;
             this.density = context.getResources().getDisplayMetrics().density;
+            this.preferredSizePx = Math.round(24f * density);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
@@ -86,6 +91,19 @@ public final class VectorIcons {
             invalidate();
         }
 
+        public void setPreferredSizePx(int px) {
+            this.preferredSizePx = Math.max(1, px);
+            requestLayout();
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            // Evita que View con WRAP_CONTENT se expanda a toda la pantalla dentro de un LinearLayout.
+            int w = resolveSize(preferredSizePx, widthMeasureSpec);
+            int h = resolveSize(preferredSizePx, heightMeasureSpec);
+            setMeasuredDimension(w, h);
+        }
+
         @Override
         protected void onDraw(Canvas canvas) {
             float cx = getWidth() * 0.5f;
@@ -105,6 +123,7 @@ public final class VectorIcons {
         bg.setStroke(Math.max(1, Math.round(1.3f * density)), borderArgb);
         iv.setBackground(bg);
         int px = Math.round(sizeDp * density);
+        iv.setPreferredSizePx(px);
         iv.setLayoutParams(new LinearLayout.LayoutParams(px, px));
         return iv;
     }
@@ -347,6 +366,37 @@ public final class VectorIcons {
                 canvas.drawCircle(cx, cy, s * 0.72f, stroke);
                 canvas.drawCircle(cx, cy - s * 0.32f, s * 0.10f, fill);
                 canvas.drawLine(cx, cy - s * 0.08f, cx, cy + s * 0.42f, stroke);
+                break;
+
+            case SEARCH:
+                canvas.drawCircle(cx - s * 0.16f, cy - s * 0.16f, s * 0.48f, stroke);
+                canvas.drawLine(cx + s * 0.20f, cy + s * 0.20f, cx + s * 0.68f, cy + s * 0.68f, stroke);
+                break;
+
+            case LIBRARY:
+                // Tres lomos/capas apiladas estilo Panels Library.
+                path.moveTo(cx, cy - s * 0.62f);
+                path.lineTo(cx + s * 0.68f, cy - s * 0.24f);
+                path.lineTo(cx, cy + s * 0.14f);
+                path.lineTo(cx - s * 0.68f, cy - s * 0.24f);
+                path.close();
+                canvas.drawPath(path, stroke);
+                path.reset();
+                path.moveTo(cx - s * 0.68f, cy + s * 0.12f);
+                path.lineTo(cx, cy + s * 0.50f);
+                path.lineTo(cx + s * 0.68f, cy + s * 0.12f);
+                canvas.drawPath(path, stroke);
+                path.reset();
+                path.moveTo(cx - s * 0.68f, cy + s * 0.40f);
+                path.lineTo(cx, cy + s * 0.76f);
+                path.lineTo(cx + s * 0.68f, cy + s * 0.40f);
+                canvas.drawPath(path, stroke);
+                break;
+
+            case CLOCK:
+                canvas.drawCircle(cx, cy, s * 0.70f, stroke);
+                canvas.drawLine(cx, cy, cx, cy - s * 0.38f, stroke);
+                canvas.drawLine(cx, cy, cx + s * 0.32f, cy + s * 0.18f, stroke);
                 break;
         }
     }

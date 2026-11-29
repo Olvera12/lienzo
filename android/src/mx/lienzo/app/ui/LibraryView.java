@@ -11,7 +11,9 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
@@ -39,16 +41,14 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Pantalla de Biblioteca estilo Panels (v1.2).
+ * Pantalla principal de Biblioteca estilo Panels (v1.2.1).
  *
- * - Cuadrícula visual limpia de portadas verticales 3:4 flotando sobre carbón mate (#171717),
- *   con estética editorial cálida y cero saturación de texto.
- * - Soporta 3 estados reales de portada por libreta:
- *   1) PHOTO: fotografía del dispositivo recortada a 3:4 (cover.jpg).
- *   2) DRAWN: portada dibujada a mano en el lienzo (cover.jpg).
- *   3) NONE: carpeta minimalista limpia estilo Panels (sin OCR ni texto encimado).
- * - Botonera superior basada en íconos vectoriales (VectorIcons): el selector de idioma ES/EN,
- *   el Calibrador de pluma y la Guía visual de atajos viven ocultos en el menú de tres puntos (⋯).
+ * - En tablet horizontal (>= 680 dp): panel lateral izquierdo estilo Panels (buscador, filtros
+ *   Todas / Recientes y acciones con íconos) + estantería derecha de portadas apiladas 3:4.
+ * - En vertical / compacto (< 680 dp): cabecera minimalista con íconos compactos de tamaño fijo
+ *   y cuadrícula limpia de portadas 3:4.
+ * - Las libretas con múltiples hojas muestran el efecto icónico de hojas apiladas asomándose detrás
+ *   de la portada principal, igual que en Panels (iOS).
  */
 public final class LibraryView extends FrameLayout {
 
@@ -69,85 +69,198 @@ public final class LibraryView extends FrameLayout {
 
     private final LibraryListener listener;
     private final float density;
-    private final LinearLayout rootContainer;
+
+    private final LinearLayout splitRoot;
+    private final LinearLayout sidebar;
+    private final View sidebarDivider;
+    private final LinearLayout mainPane;
+    private final LinearLayout compactActions;
+    private final TextView mainHeading;
+    private final TextView mainSubheading;
     private final LinearLayout shelfContainer;
     private final TextView emptyHint;
 
-    private List<NotebookMeta> currentNotebooks = new ArrayList<>();
-    private final SimpleDateFormat dateFmt = new SimpleDateFormat("dd MMM", Locale.getDefault());
+    private final LinearLayout navAllRow;
+    private final LinearLayout navRecentRow;
 
-    // Caché ligera en memoria para portadas 3:4 decodificadas (con validación por timestamp de archivo).
-    private final LruCache<UUID, Bitmap> coverCache = new LruCache<UUID, Bitmap>(32);
+    private List<NotebookMeta> currentNotebooks = new ArrayList<>();
+    private boolean filterRecentOnly = false;
+    private String searchQuery = "";
+    private int insetLeft, insetTop, insetRight, insetBottom;
+
+    private final SimpleDateFormat dateFmt = new SimpleDateFormat("dd MMM", Locale.getDefault());
+    private final LruCache<UUID, Bitmap> coverCache = new LruCache<>(32);
     private final Map<UUID, Long> coverTimestamps = new HashMap<>();
 
     public LibraryView(Context context, LibraryListener listener) {
         super(context);
         this.listener = listener;
         this.density = context.getResources().getDisplayMetrics().density;
-        setBackgroundColor(0xFF171717);
+        setBackgroundColor(0xFF141312);
 
-        this.rootContainer = new LinearLayout(context);
-        rootContainer.setOrientation(LinearLayout.VERTICAL);
-        rootContainer.setPadding(dp(24), dp(20), dp(24), dp(20));
+        this.splitRoot = new LinearLayout(context);
+        splitRoot.setOrientation(LinearLayout.HORIZONTAL);
 
-        // Cabecera editorial limpia con acciones vectoriales (sin botón suelto ES/EN).
+        // ---- 1. Panel lateral izquierdo estilo Panels (visible en tablet horizontal) ----
+        this.sidebar = new LinearLayout(context);
+        sidebar.setOrientation(LinearLayout.VERTICAL);
+        sidebar.setBackgroundColor(0xFF1C1A18);
+        sidebar.setPadding(dp(16), dp(18), dp(16), dp(18));
+
+        // Buscador superior estilo Panels.
+        LinearLayout searchBox = new LinearLayout(context);
+        searchBox.setOrientation(LinearLayout.HORIZONTAL);
+        searchBox.setGravity(Gravity.CENTER_VERTICAL);
+        searchBox.setBackground(makeRounded(0xFF262320, 0xFF38342F, 11));
+        searchBox.setPadding(dp(10), dp(7), dp(10), dp(7));
+
+        VectorIcons.IconView searchIcon = new VectorIcons.IconView(context, VectorIcons.Icon.SEARCH, 0xFF9C968C);
+        searchIcon.setPreferredSizePx(dp(16));
+        searchBox.addView(searchIcon, new LinearLayout.LayoutParams(dp(16), dp(16)));
+
+        EditText searchInput = new EditText(context);
+        searchInput.setHint(R.string.library_search_hint);
+        searchInput.setTextColor(0xFFF5EFE3);
+        searchInput.setHintTextColor(0xFF8A847A);
+        searchInput.setTextSize(13.5f);
+        searchInput.setBackground(null);
+        searchInput.setSingleLine(true);
+        searchInput.setPadding(dp(8), 0, 0, 0);
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                searchQuery = s != null ? s.toString().trim().toLowerCase(Locale.getDefault()) : "";
+                rebuildGrid();
+            }
+        });
+        searchBox.addView(searchInput, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        sidebar.addView(searchBox, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        // Sección: Libretas (Todas / Recientes).
+        sidebar.addView(makeSidebarSectionHeader(context, R.string.library_section_libraries));
+
+        this.navAllRow = makeSidebarItem(context, VectorIcons.Icon.LIBRARY,
+                context.getString(R.string.library_filter_all), ColorToken.ACCENT_TERRACOTTA);
+        navAllRow.setOnClickListener(v -> {
+            filterRecentOnly = false;
+            updateSidebarSelection();
+            rebuildGrid();
+        });
+        sidebar.addView(navAllRow);
+
+        this.navRecentRow = makeSidebarItem(context, VectorIcons.Icon.CLOCK,
+                context.getString(R.string.library_filter_recent), 0xFFB8B2A8);
+        navRecentRow.setOnClickListener(v -> {
+            filterRecentOnly = true;
+            updateSidebarSelection();
+            rebuildGrid();
+        });
+        sidebar.addView(navRecentRow);
+
+        // Sección: Acciones (Nueva libreta, Importar .lienzo, Calibrar pluma, Guía).
+        sidebar.addView(makeSidebarSectionHeader(context, R.string.library_section_actions));
+
+        LinearLayout actNew = makeSidebarItem(context, VectorIcons.Icon.PLUS,
+                context.getString(R.string.library_new_notebook), ColorToken.ACCENT_TERRACOTTA);
+        actNew.setOnClickListener(v -> showCreateDialog());
+        sidebar.addView(actNew);
+
+        LinearLayout actImport = makeSidebarItem(context, VectorIcons.Icon.IMPORT,
+                context.getString(R.string.library_import_backup), 0xFFDCD6CC);
+        actImport.setOnClickListener(v -> listener.onImportBackup());
+        sidebar.addView(actImport);
+
+        LinearLayout actPen = makeSidebarItem(context, VectorIcons.Icon.PEN,
+                context.getString(R.string.library_pen_calibrator), 0xFFDCD6CC);
+        actPen.setOnClickListener(v -> listener.onOpenPenSetup());
+        sidebar.addView(actPen);
+
+        LinearLayout actGuide = makeSidebarItem(context, VectorIcons.Icon.GUIDE,
+                context.getString(R.string.menu_show_guide), 0xFFDCD6CC);
+        actGuide.setOnClickListener(v -> listener.onOpenGuide());
+        sidebar.addView(actGuide);
+
+        // Espaciador flexible + botón discreto de Idioma al pie de la barra lateral.
+        sidebar.addView(new View(context), new LinearLayout.LayoutParams(1, 0, 1f));
+
+        TextView langFooter = new TextView(context);
+        langFooter.setText(R.string.menu_language_switch);
+        langFooter.setTextColor(0xFF9C968C);
+        langFooter.setTextSize(12f);
+        langFooter.setPadding(dp(10), dp(8), dp(10), dp(8));
+        langFooter.setBackground(makeRounded(0xFF23201D, 0xFF332F2A, 10));
+        langFooter.setOnClickListener(v -> listener.onToggleLanguage());
+        sidebar.addView(langFooter, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        splitRoot.addView(sidebar, new LinearLayout.LayoutParams(dp(236), LayoutParams.MATCH_PARENT));
+
+        this.sidebarDivider = new View(context);
+        sidebarDivider.setBackgroundColor(0xFF2C2824);
+        splitRoot.addView(sidebarDivider, new LinearLayout.LayoutParams(dp(1), LayoutParams.MATCH_PARENT));
+
+        // ---- 2. Estantería principal derecha (o pantalla completa en vertical) ----
+        this.mainPane = new LinearLayout(context);
+        mainPane.setOrientation(LinearLayout.VERTICAL);
+        mainPane.setPadding(dp(26), dp(20), dp(26), dp(16));
+
+        // Cabecera limpia del área principal.
         LinearLayout header = new LinearLayout(context);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        LinearLayout titleBox = new LinearLayout(context);
-        titleBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout titleCol = new LinearLayout(context);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
 
-        TextView title = new TextView(context);
-        title.setText(R.string.library_title);
-        title.setTextColor(0xFFF5EFE3);
-        title.setTextSize(28f);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        titleBox.addView(title);
+        this.mainHeading = new TextView(context);
+        mainHeading.setText(R.string.library_filter_all);
+        mainHeading.setTextColor(0xFFF5EFE3);
+        mainHeading.setTextSize(24f);
+        mainHeading.setTypeface(Typeface.DEFAULT_BOLD);
+        titleCol.addView(mainHeading);
 
-        TextView subtitle = new TextView(context);
-        subtitle.setText(R.string.library_subtitle);
-        subtitle.setTextColor(0xFF9C968C);
-        subtitle.setTextSize(13f);
-        titleBox.addView(subtitle);
+        this.mainSubheading = new TextView(context);
+        mainSubheading.setText(R.string.library_subtitle);
+        mainSubheading.setTextColor(0xFF9C968C);
+        mainSubheading.setTextSize(12.5f);
+        titleCol.addView(mainSubheading);
 
-        header.addView(titleBox, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
-        LinearLayout actions = new LinearLayout(context);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-
-        // Botón primario: + Nueva libreta (ícono vectorial + etiqueta concisa).
-        LinearLayout btnNew = VectorIcons.makeIconLabelChip(
+        // Botón compacto "+ Nueva libreta" siempre a 1 toque.
+        LinearLayout btnNewTop = VectorIcons.makeIconLabelChip(
                 context, VectorIcons.Icon.PLUS, context.getString(R.string.library_new_notebook),
                 ColorToken.ACCENT_TERRACOTTA, ColorToken.ACCENT_TERRACOTTA, 0xFFFAF7F2, density);
-        btnNew.setOnClickListener(v -> showCreateDialog());
-        actions.addView(btnNew);
+        btnNewTop.setOnClickListener(v -> showCreateDialog());
+        header.addView(btnNewTop);
 
-        // Botón de ícono puro: Importar respaldo .lienzo.
+        // Botones compactos de tamaño fijo (40×40 dp) solo cuando el panel lateral está oculto (vertical).
+        this.compactActions = new LinearLayout(context);
+        compactActions.setOrientation(LinearLayout.HORIZONTAL);
+        compactActions.setGravity(Gravity.CENTER_VERTICAL);
+
         VectorIcons.IconView btnImport = VectorIcons.makeIconButton(
-                context, VectorIcons.Icon.IMPORT, 0xFF252320, 0xFF3E3A35, 0xFFEAE4DA, 42, 13, density);
+                context, VectorIcons.Icon.IMPORT, 0xFF252320, 0xFF3E3A35, 0xFFEAE4DA, 40, 12, density);
         btnImport.setContentDescription(context.getString(R.string.library_import_backup));
         btnImport.setOnClickListener(v -> listener.onImportBackup());
-        actions.addView(btnImport, marginLeft(10));
+        compactActions.addView(btnImport, fixedIconLp(40, 8));
 
-        // Botón de tres puntos (⋯): Idioma ES/EN, Calibrador de pluma y Tour de atajos.
         VectorIcons.IconView btnMore = VectorIcons.makeIconButton(
-                context, VectorIcons.Icon.MORE, 0xFF252320, 0xFF3E3A35, 0xFFEAE4DA, 42, 13, density);
+                context, VectorIcons.Icon.MORE, 0xFF252320, 0xFF3E3A35, 0xFFEAE4DA, 40, 12, density);
         btnMore.setContentDescription(context.getString(R.string.hud_more));
         btnMore.setOnClickListener(this::showHeaderMenu);
-        actions.addView(btnMore, marginLeft(8));
+        compactActions.addView(btnMore, fixedIconLp(40, 8));
 
-        header.addView(actions);
-        rootContainer.addView(header);
+        header.addView(compactActions);
+        mainPane.addView(header, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        // Separador sutil entre cabecera y cuadrícula Panels.
-        View divider = new View(context);
-        divider.setBackgroundColor(0xFF2B2926);
-        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(1));
-        divLp.topMargin = dp(16);
-        divLp.bottomMargin = dp(20);
-        rootContainer.addView(divider, divLp);
+        View topDivider = new View(context);
+        topDivider.setBackgroundColor(0xFF262320);
+        LinearLayout.LayoutParams tdLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(1));
+        tdLp.topMargin = dp(14);
+        tdLp.bottomMargin = dp(18);
+        mainPane.addView(topDivider, tdLp);
 
         this.emptyHint = new TextView(context);
         emptyHint.setText(R.string.library_empty_hint);
@@ -156,20 +269,34 @@ public final class LibraryView extends FrameLayout {
         emptyHint.setGravity(Gravity.CENTER);
         emptyHint.setPadding(dp(24), dp(64), dp(24), dp(24));
         emptyHint.setVisibility(GONE);
-        rootContainer.addView(emptyHint);
+        mainPane.addView(emptyHint);
 
         ScrollView scroll = new ScrollView(context);
         scroll.setVerticalScrollBarEnabled(false);
         this.shelfContainer = new LinearLayout(context);
         shelfContainer.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(shelfContainer);
-        rootContainer.addView(scroll, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
+        mainPane.addView(scroll, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
-        addView(rootContainer, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        splitRoot.addView(mainPane, new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+        addView(splitRoot, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        updateSidebarSelection();
     }
 
     public void applySafeInsets(int left, int top, int right, int bottom) {
-        rootContainer.setPadding(left + dp(24), top + dp(18), right + dp(24), bottom + dp(18));
+        this.insetLeft = left;
+        this.insetTop = top;
+        this.insetRight = right;
+        this.insetBottom = bottom;
+        applyResponsivePaddings();
+    }
+
+    private void applyResponsivePaddings() {
+        boolean showSidebar = sidebar.getVisibility() == VISIBLE;
+        sidebar.setPadding(insetLeft + dp(16), insetTop + dp(18), dp(16), insetBottom + dp(18));
+        mainPane.setPadding(showSidebar ? dp(26) : (insetLeft + dp(22)),
+                insetTop + dp(18), insetRight + dp(24), insetBottom + dp(16));
     }
 
     public void setNotebooks(List<NotebookMeta> notebooks) {
@@ -177,7 +304,6 @@ public final class LibraryView extends FrameLayout {
         rebuildGrid();
     }
 
-    /** Invalida la portada en caché de una libreta puntual (tras cambiar foto o portada dibujada). */
     public void invalidateCover(UUID notebookId) {
         if (notebookId != null) {
             coverCache.remove(notebookId);
@@ -185,7 +311,6 @@ public final class LibraryView extends FrameLayout {
         }
     }
 
-    /** Libera la caché de miniaturas de portadas cuando el sistema pide memoria. */
     public void clearCoverCache() {
         coverCache.evictAll();
         coverTimestamps.clear();
@@ -197,6 +322,12 @@ public final class LibraryView extends FrameLayout {
         if (w != oldw) {
             post(this::rebuildGrid);
         }
+    }
+
+    private void updateSidebarSelection() {
+        navAllRow.setBackground(filterRecentOnly ? null : makeRounded(0xFF2B2723, 0xFF3E3832, 10));
+        navRecentRow.setBackground(filterRecentOnly ? makeRounded(0xFF2B2723, 0xFF3E3832, 10) : null);
+        mainHeading.setText(filterRecentOnly ? R.string.library_filter_recent : R.string.library_filter_all);
     }
 
     private void showHeaderMenu(View anchor) {
@@ -222,26 +353,44 @@ public final class LibraryView extends FrameLayout {
     }
 
     private void rebuildGrid() {
+        int totalW = getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels;
+        int totalDp = Math.round(totalW / density);
+        boolean showSidebar = totalDp >= 680;
+        sidebar.setVisibility(showSidebar ? VISIBLE : GONE);
+        sidebarDivider.setVisibility(showSidebar ? VISIBLE : GONE);
+        compactActions.setVisibility(showSidebar ? GONE : VISIBLE);
+        applyResponsivePaddings();
+
+        List<NotebookMeta> visible = new ArrayList<>();
+        for (NotebookMeta m : currentNotebooks) {
+            if (!searchQuery.isEmpty()) {
+                String t = m.title != null ? m.title.toLowerCase(Locale.getDefault()) : "";
+                if (!t.contains(searchQuery)) continue;
+            }
+            visible.add(m);
+            if (filterRecentOnly && visible.size() >= 8) break;
+        }
+
         shelfContainer.removeAllViews();
-        if (currentNotebooks.isEmpty()) {
+        if (visible.isEmpty()) {
             emptyHint.setVisibility(VISIBLE);
             return;
         }
         emptyHint.setVisibility(GONE);
 
-        int availDp = Math.round(Math.max(360, getWidth()) / density);
-        int columns = availDp >= 1040 ? 5 : (availDp >= 760 ? 4 : (availDp >= 520 ? 3 : 2));
+        int shelfDp = showSidebar ? (totalDp - 240) : totalDp;
+        int columns = shelfDp >= 920 ? 4 : (shelfDp >= 600 ? 3 : 2);
 
         Context ctx = getContext();
         int idx = 0;
-        while (idx < currentNotebooks.size()) {
+        while (idx < visible.size()) {
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
             for (int c = 0; c < columns; c++) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
-                if (c > 0) lp.leftMargin = dp(18);
-                if (idx < currentNotebooks.size()) {
-                    row.addView(buildPanelsCard(currentNotebooks.get(idx)), lp);
+                if (c > 0) lp.leftMargin = dp(22);
+                if (idx < visible.size()) {
+                    row.addView(buildPanelsCard(visible.get(idx)), lp);
                     idx++;
                 } else {
                     row.addView(new View(ctx), lp);
@@ -249,7 +398,7 @@ public final class LibraryView extends FrameLayout {
             }
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-            rowLp.bottomMargin = dp(24);
+            rowLp.bottomMargin = dp(26);
             shelfContainer.addView(row, rowLp);
         }
     }
@@ -258,6 +407,7 @@ public final class LibraryView extends FrameLayout {
         Context ctx = getContext();
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
+        card.setClickable(true);
         card.setOnClickListener(v -> listener.onOpenNotebook(meta));
         card.setOnLongClickListener(v -> {
             showCardMenu(v, meta);
@@ -267,15 +417,15 @@ public final class LibraryView extends FrameLayout {
         Bitmap coverBmp = resolveCoverBitmap(meta);
         int pageCount = Math.max(1, meta.pageOrder.size());
 
-        // Portada vertical pura 3:4 estilo Panels (sin caja pesada alrededor).
+        // Portada vertical 3:4 estilo Panels con efecto de pila cuando hay > 1 hoja.
         PanelsCoverView coverView = new PanelsCoverView(ctx, meta, coverBmp, pageCount);
         card.addView(coverView, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        // Pie limpio debajo de la portada: título nítido + conteo/fecha discretos + botón ⋯.
+        // Pie limpio debajo de la portada: título bold + subtítulo gris + botón ⋯ de tamaño fijo.
         LinearLayout footer = new LinearLayout(ctx);
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.CENTER_VERTICAL);
-        footer.setPadding(dp(2), dp(9), 0, 0);
+        footer.setPadding(dp(4), dp(9), 0, 0);
 
         LinearLayout metaCol = new LinearLayout(ctx);
         metaCol.setOrientation(LinearLayout.VERTICAL);
@@ -283,7 +433,7 @@ public final class LibraryView extends FrameLayout {
         TextView tvTitle = new TextView(ctx);
         tvTitle.setText(meta.title.isEmpty() ? ctx.getString(R.string.default_notebook_title) : meta.title);
         tvTitle.setTextColor(0xFFF5EFE3);
-        tvTitle.setTextSize(14.5f);
+        tvTitle.setTextSize(15f);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
         tvTitle.setSingleLine(true);
         tvTitle.setEllipsize(TextUtils.TruncateAt.END);
@@ -294,7 +444,7 @@ public final class LibraryView extends FrameLayout {
         TextView tvInfo = new TextView(ctx);
         tvInfo.setText(countText + " · " + dateFmt.format(new Date(meta.updatedAtMs)));
         tvInfo.setTextColor(0xFF8E887E);
-        tvInfo.setTextSize(11.5f);
+        tvInfo.setTextSize(12f);
         tvInfo.setSingleLine(true);
         tvInfo.setEllipsize(TextUtils.TruncateAt.END);
         metaCol.addView(tvInfo);
@@ -302,11 +452,11 @@ public final class LibraryView extends FrameLayout {
         footer.addView(metaCol, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         VectorIcons.IconView moreBtn = new VectorIcons.IconView(ctx, VectorIcons.Icon.MORE, 0xFFB8B2A8);
+        moreBtn.setPreferredSizePx(dp(30));
         moreBtn.setContentDescription(ctx.getString(R.string.hud_more));
-        int morePx = dp(32);
         moreBtn.setPadding(dp(4), dp(4), dp(4), dp(4));
         moreBtn.setOnClickListener(v -> showCardMenu(v, meta));
-        footer.addView(moreBtn, new LinearLayout.LayoutParams(morePx, morePx));
+        footer.addView(moreBtn, new LinearLayout.LayoutParams(dp(30), dp(30)));
 
         card.addView(footer);
         return card;
@@ -381,9 +531,7 @@ public final class LibraryView extends FrameLayout {
         input.setSingleLine(true);
         box.addView(input);
 
-        // Selector de plantilla de hojas interiores.
-        TextView lblTmpl = makeDialogSectionLabel(ctx, R.string.dialog_template_label);
-        box.addView(lblTmpl);
+        box.addView(makeDialogSectionLabel(ctx, R.string.dialog_template_label));
 
         final Enums.TemplateType[] selTmpl = { Enums.TemplateType.KANJI_GRID };
         HorizontalScrollView tmplScroll = new HorizontalScrollView(ctx);
@@ -407,14 +555,12 @@ public final class LibraryView extends FrameLayout {
                 selTmpl[0] = tmpls[idx];
                 for (int k = 0; k < chips.length; k++) styleChoice(chips[k], k == idx);
             });
-            tmplRow.addView(ch, marginLeft(i == 0 ? 0 : 6));
+            tmplRow.addView(ch, wrapMarginLeft(i == 0 ? 0 : 6));
         }
         tmplScroll.addView(tmplRow);
         box.addView(tmplScroll);
 
-        // Selector de estilo de portada (Hoja libre para dibujar / Foto / Carpeta limpia Panels).
-        TextView lblCover = makeDialogSectionLabel(ctx, R.string.dialog_cover_label);
-        box.addView(lblCover);
+        box.addView(makeDialogSectionLabel(ctx, R.string.dialog_cover_label));
 
         final Enums.CoverMode[] selCover = { Enums.CoverMode.DRAWN };
         HorizontalScrollView coverScroll = new HorizontalScrollView(ctx);
@@ -436,7 +582,7 @@ public final class LibraryView extends FrameLayout {
                 selCover[0] = coverModes[idx];
                 for (int k = 0; k < coverChips.length; k++) styleChoice(coverChips[k], k == idx);
             });
-            coverRow.addView(ch, marginLeft(i == 0 ? 0 : 6));
+            coverRow.addView(ch, wrapMarginLeft(i == 0 ? 0 : 6));
         }
         coverScroll.addView(coverRow);
         box.addView(coverScroll);
@@ -458,16 +604,6 @@ public final class LibraryView extends FrameLayout {
                     listener.onCreateNotebook(name, Enums.ThemeId.CHARCOAL_DARK, selTmpl[0], selCover[0]);
                 })
                 .show();
-    }
-
-    private TextView makeDialogSectionLabel(Context ctx, int resId) {
-        TextView tv = new TextView(ctx);
-        tv.setText(resId);
-        tv.setTextColor(0xFFB8B2A8);
-        tv.setTextSize(12f);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(0, dp(14), 0, dp(6));
-        return tv;
     }
 
     private void showRenameDialog(NotebookMeta meta) {
@@ -502,10 +638,10 @@ public final class LibraryView extends FrameLayout {
     }
 
     /**
-     * Portada vertical 3:4 inspirada en Panels (iOS).
-     * - Si existe foto o dibujo de portada (coverBitmap != null), lo presenta a sangre completa con
-     *   esquinas redondeadas, leve brillo de lomo editorial y placa discreta de páginas.
-     * - Si coverMode == NONE, dibuja una carpeta minimalista cálida limpia (sin OCR ni ruido visual).
+     * Portada vertical 3:4 fiel a Panels (iOS):
+     * - Si la libreta tiene > 1 página, dibuja 2 hojas traseras sutilmente desplazadas/apiladas
+     *   asomándose detrás de la portada frontal (como las colecciones de cómics/manga en Panels).
+     * - Soporta foto completa, dibujo de portada o carpeta minimalista limpia sin OCR.
      */
     private final class PanelsCoverView extends View {
         private final NotebookMeta meta;
@@ -514,104 +650,113 @@ public final class LibraryView extends FrameLayout {
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint badgeBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint badgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path clipPath = new Path();
         private final Path folderPath = new Path();
         private final Rect srcRect = new Rect();
-        private final RectF dstRect = new RectF();
-        private final RectF badgeRect = new RectF();
+        private final RectF frontRect = new RectF();
+        private final RectF backRect = new RectF();
 
         PanelsCoverView(Context context, NotebookMeta meta, Bitmap coverBitmap, int pageCount) {
             super(context);
             this.meta = meta;
             this.coverBitmap = coverBitmap;
             this.pageCount = pageCount;
-
             strokePaint.setStyle(Paint.Style.STROKE);
             strokePaint.setStrokeWidth(1.2f * density);
-
-            badgeBgPaint.setStyle(Paint.Style.FILL);
-            badgeBgPaint.setColor(0xCC161513);
-
-            badgeTextPaint.setColor(0xFFF5EFE3);
-            badgeTextPaint.setTextSize(11f * density);
-            badgeTextPaint.setTypeface(Typeface.DEFAULT_BOLD);
-            badgeTextPaint.setTextAlign(Paint.Align.CENTER);
         }
 
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             int w = MeasureSpec.getSize(widthMeasureSpec);
-            // Proporción exacta vertical 3:4 estilo manga/portada Panels.
             int h = Math.round(w * (4f / 3f));
-            setMeasuredDimension(w, Math.max(dp(120), h));
+            setMeasuredDimension(w, Math.max(dp(136), h));
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
             float w = getWidth();
             float h = getHeight();
-            if (w <= 2f || h <= 2f) return;
-            float r = dp(14);
+            if (w <= 8f || h <= 8f) return;
 
-            dstRect.set(0f, 0f, w, h);
+            float r = dp(10);
+            float stackPadX = pageCount > 1 ? dp(6) : dp(2);
+            float stackPadTop = pageCount > 1 ? dp(6) : dp(2);
+
+            // Efecto de colección apilada estilo Panels (2 hojas traseras sutiles cuando hay 2+ páginas).
+            if (pageCount > 1) {
+                // Hoja trasera 2 (más alejada, ligeramente inclinada a la izquierda).
+                backRect.set(dp(2), dp(1), w - dp(10), h - dp(8));
+                canvas.save();
+                canvas.rotate(-2.0f, w * 0.5f, h * 0.5f);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xFF282522);
+                canvas.drawRoundRect(backRect, r, r, paint);
+                strokePaint.setColor(0xFF423D37);
+                canvas.drawRoundRect(backRect, r, r, strokePaint);
+                canvas.restore();
+
+                // Hoja trasera 1 (inclinada ligeramente a la derecha).
+                backRect.set(dp(10), dp(1), w - dp(2), h - dp(8));
+                canvas.save();
+                canvas.rotate(1.9f, w * 0.5f, h * 0.5f);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xFF332F2B);
+                canvas.drawRoundRect(backRect, r, r, paint);
+                strokePaint.setColor(0xFF4F4942);
+                canvas.drawRoundRect(backRect, r, r, strokePaint);
+                canvas.restore();
+            }
+
+            // Portada frontal principal 3:4.
+            frontRect.set(stackPadX, stackPadTop, w - stackPadX, h - dp(2));
             clipPath.reset();
-            clipPath.addRoundRect(dstRect, r, r, Path.Direction.CW);
+            clipPath.addRoundRect(frontRect, r, r, Path.Direction.CW);
 
             if (coverBitmap != null && !coverBitmap.isRecycled()) {
                 canvas.save();
                 canvas.clipPath(clipPath);
                 srcRect.set(0, 0, coverBitmap.getWidth(), coverBitmap.getHeight());
-                canvas.drawBitmap(coverBitmap, srcRect, dstRect, paint);
+                canvas.drawBitmap(coverBitmap, srcRect, frontRect, paint);
 
-                // Sutil sombra editorial en el lomo izquierdo para sensación de volumen físico.
+                // Sutil pliegue de lomo izquierdo para realismo de tomo físico.
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(0x30000000);
-                canvas.drawRect(0f, 0f, dp(5), h, paint);
-                paint.setColor(0x22FFFFFF);
-                canvas.drawRect(dp(5), 0f, dp(6), h, paint);
+                paint.setColor(0x2E000000);
+                canvas.drawRect(frontRect.left, frontRect.top, frontRect.left + dp(4), frontRect.bottom, paint);
+                paint.setColor(0x20FFFFFF);
+                canvas.drawRect(frontRect.left + dp(4), frontRect.top, frontRect.left + dp(5), frontRect.bottom, paint);
                 canvas.restore();
 
-                // Marco fino nítido de 1 dp alrededor de la portada.
-                strokePaint.setColor(0x40FFFFFF);
-                canvas.drawRoundRect(dp(1) * 0.5f, dp(1) * 0.5f, w - dp(1) * 0.5f, h - dp(1) * 0.5f, r, r, strokePaint);
+                strokePaint.setColor(0x38FFFFFF);
+                canvas.drawRoundRect(frontRect, r, r, strokePaint);
             } else {
-                drawPanelsMinimalFolder(canvas, w, h, r);
+                drawPanelsMinimalFolder(canvas, frontRect, r);
             }
-
-            // Placa discreta con conteo de hojas en esquina superior derecha (estética Panels).
-            drawPageBadge(canvas, w);
         }
 
-        /** Dibuja una carpeta minimalista limpia estilo Panels (sin portada ni OCR). */
-        private void drawPanelsMinimalFolder(Canvas canvas, float w, float h, float r) {
+        private void drawPanelsMinimalFolder(Canvas canvas, RectF box, float r) {
             Enums.ThemeId theme = meta.coverTheme != null ? meta.coverTheme : Enums.ThemeId.CHARCOAL_DARK;
             boolean dark = theme.isDark();
 
             int backTone = dark ? 0xFF211F1C : 0xFFE6DFD2;
-            int tabTone = dark ? 0xFF2C2925 : 0xFFD9D0C1;
+            int tabTone = dark ? 0xFF2E2A26 : 0xFFD9D0C1;
             int frontTone = dark ? 0xFF282521 : 0xFFF2ECE0;
-            int borderTone = dark ? 0xFF3E3A34 : 0xFFC5BBAE;
-            int glyphTone = dark ? 0x55E9E3D8 : 0x443B3732;
+            int borderTone = dark ? 0xFF423D37 : 0xFFC5BBAE;
+            int glyphTone = dark ? 0x48E9E3D8 : 0x443B3732;
 
-            // Fondo base de la tarjeta.
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(backTone);
-            canvas.drawRoundRect(0f, 0f, w, h, r, r, paint);
+            canvas.drawRoundRect(box, r, r, paint);
 
-            // Silueta elegante de carpeta limpia centrada (pestaña superior + solapa frontal).
-            float padX = w * 0.14f;
-            float fLeft = padX;
-            float fRight = w - padX;
-            float fTop = h * 0.25f;
-            float fBottom = h * 0.77f;
-            float fW = fRight - fLeft;
-            float tabW = fW * 0.42f;
+            float fw = box.width();
+            float fh = box.height();
+            float fLeft = box.left + fw * 0.14f;
+            float fRight = box.right - fw * 0.14f;
+            float fTop = box.top + fh * 0.25f;
+            float fBottom = box.bottom - fh * 0.23f;
+            float tabW = (fRight - fLeft) * 0.42f;
             float tabH = (fBottom - fTop) * 0.14f;
-            float fr = dp(10);
+            float fr = dp(9);
 
-            // Cuerpo trasero con pestaña de carpeta.
             folderPath.reset();
             folderPath.moveTo(fLeft, fTop + fr);
             folderPath.quadTo(fLeft, fTop, fLeft + fr, fTop);
@@ -628,43 +773,70 @@ public final class LibraryView extends FrameLayout {
             paint.setColor(tabTone);
             canvas.drawPath(folderPath, paint);
 
-            // Solapa frontal elevada de la carpeta.
-            float flapTop = fTop + tabH + dp(7);
+            float flapTop = fTop + tabH + dp(6);
             paint.setColor(frontTone);
             canvas.drawRoundRect(fLeft, flapTop, fRight, fBottom, fr, fr, paint);
 
-            // Detalle sutil de acento terracota (marcador editorial) en la esquina de la solapa.
             paint.setColor(ColorToken.ACCENT_TERRACOTTA);
-            canvas.drawRoundRect(fLeft + dp(14), flapTop + dp(14),
-                    fLeft + dp(14) + Math.min(dp(26), fW * 0.22f), flapTop + dp(18), dp(2), dp(2), paint);
+            canvas.drawRoundRect(fLeft + dp(12), flapTop + dp(12),
+                    fLeft + dp(12) + Math.min(dp(24), (fRight - fLeft) * 0.24f), flapTop + dp(16), dp(2), dp(2), paint);
 
-            // Dos líneas minimalistas silenciosas simulando pliegues de folio (sin texto ni OCR).
             strokePaint.setColor(glyphTone);
-            strokePaint.setStrokeWidth(1.4f * density);
-            float lineY1 = fBottom - dp(24);
-            float lineY2 = fBottom - dp(15);
-            canvas.drawLine(fLeft + dp(14), lineY1, fRight - dp(18), lineY1, strokePaint);
-            canvas.drawLine(fLeft + dp(14), lineY2, fLeft + fW * 0.62f, lineY2, strokePaint);
+            strokePaint.setStrokeWidth(1.3f * density);
+            canvas.drawLine(fLeft + dp(12), fBottom - dp(22), fRight - dp(16), fBottom - dp(22), strokePaint);
+            canvas.drawLine(fLeft + dp(12), fBottom - dp(14), fLeft + (fRight - fLeft) * 0.60f, fBottom - dp(14), strokePaint);
 
-            // Contorno nítido de la solapa y del borde exterior de la portada.
             strokePaint.setColor(borderTone);
             strokePaint.setStrokeWidth(1.2f * density);
             canvas.drawRoundRect(fLeft, flapTop, fRight, fBottom, fr, fr, strokePaint);
-            canvas.drawRoundRect(dp(1) * 0.5f, dp(1) * 0.5f, w - dp(1) * 0.5f, h - dp(1) * 0.5f, r, r, strokePaint);
+            canvas.drawRoundRect(box, r, r, strokePaint);
         }
+    }
 
-        private void drawPageBadge(Canvas canvas, float w) {
-            String txt = String.valueOf(pageCount);
-            float bw = Math.max(dp(24), badgeTextPaint.measureText(txt) + dp(12));
-            float bh = dp(20);
-            float right = w - dp(9);
-            float top = dp(9);
-            badgeRect.set(right - bw, top, right, top + bh);
-            canvas.drawRoundRect(badgeRect, bh * 0.5f, bh * 0.5f, badgeBgPaint);
-            Paint.FontMetrics fm = badgeTextPaint.getFontMetrics();
-            float baseY = badgeRect.centerY() - (fm.ascent + fm.descent) * 0.5f;
-            canvas.drawText(txt, badgeRect.centerX(), baseY, badgeTextPaint);
-        }
+    private TextView makeSidebarSectionHeader(Context ctx, int resId) {
+        TextView tv = new TextView(ctx);
+        tv.setText(resId);
+        tv.setTextColor(0xFF8A847A);
+        tv.setTextSize(11.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding(dp(8), dp(18), dp(8), dp(6));
+        return tv;
+    }
+
+    private LinearLayout makeSidebarItem(Context ctx, VectorIcons.Icon icon, String label, int iconColor) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(10), dp(10), dp(10), dp(10));
+
+        VectorIcons.IconView iv = new VectorIcons.IconView(ctx, icon, iconColor);
+        iv.setPreferredSizePx(dp(18));
+        row.addView(iv, new LinearLayout.LayoutParams(dp(18), dp(18)));
+
+        TextView tv = new TextView(ctx);
+        tv.setText(label);
+        tv.setTextColor(0xFFF2ECE2);
+        tv.setTextSize(14f);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = dp(10);
+        row.addView(tv, tlp);
+
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        rlp.bottomMargin = dp(2);
+        row.setLayoutParams(rlp);
+        return row;
+    }
+
+    private TextView makeDialogSectionLabel(Context ctx, int resId) {
+        TextView tv = new TextView(ctx);
+        tv.setText(resId);
+        tv.setTextColor(0xFFB8B2A8);
+        tv.setTextSize(12f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding(0, dp(14), 0, dp(6));
+        return tv;
     }
 
     private void styleChoice(TextView tv, boolean sel) {
@@ -673,7 +845,13 @@ public final class LibraryView extends FrameLayout {
                 sel ? ColorToken.ACCENT_TERRACOTTA : 0xFF3D3934, 10));
     }
 
-    private LinearLayout.LayoutParams marginLeft(int leftDp) {
+    private LinearLayout.LayoutParams fixedIconLp(int sizeDp, int marginLeftDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
+        lp.leftMargin = dp(marginLeftDp);
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams wrapMarginLeft(int leftDp) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         lp.leftMargin = dp(leftDp);
