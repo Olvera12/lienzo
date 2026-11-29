@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.LocaleManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.Intent;
@@ -96,6 +97,9 @@ public final class MainActivity extends Activity {
     private UUID pendingBackupNotebookId;
     private UUID pendingCoverNotebookId;
     private CanvasExporter.Options pendingExportOptions;
+    private boolean mediaExportInProgress;
+    private boolean resumed;
+    private Intent pendingExportShare;
 
     @Override
     protected void attachBaseContext(Context newBase) {
@@ -205,8 +209,8 @@ public final class MainActivity extends Activity {
             }
 
             @Override
-            public File resolveCoverFile(UUID notebookId) {
-                return repository.getCoverFile(notebookId);
+            public File resolveCoverFile(UUID notebookId, boolean usePagePreview) {
+                return usePagePreview ? repository.getPagePreviewFile(notebookId) : repository.getCoverFile(notebookId);
             }
         });
 
@@ -256,7 +260,7 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onRequestExport(CanvasExporter.Options options) {
-                launchMediaExportSaf(options);
+                launchMediaExport(options);
             }
 
             @Override
@@ -411,7 +415,15 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        showPendingExportShare();
+    }
+
+    @Override
     protected void onPause() {
+        resumed = false;
         if (workspaceView != null) {
             workspaceView.stopVoiceDictation();
         }
@@ -472,18 +484,7 @@ public final class MainActivity extends Activity {
         if (requestCode == REQ_EXPORT_MEDIA && pendingExportOptions != null && activePage != null) {
             final CanvasExporter.Options opts = pendingExportOptions;
             pendingExportOptions = null;
-            final PageModel pageSnap = CanvasExporter.snapshotPage(activePage);
-            final Rect2D viewRect = workspaceView.getCanvasView().getCurrentViewWorldRect();
-            exportExecutor.submit(() -> {
-                try {
-                    CanvasExporter.ExportOutcome out = CanvasExporter.exportSnapshotToUri(this, pageSnap, viewRect, opts, uri);
-                    runOnUiThread(() -> toast(getString(
-                            out.scaledDown ? R.string.notice_export_scaled : R.string.notice_export_saved)));
-                } catch (IOException | OutOfMemoryError e) {
-                    android.util.Log.e("LienzoExport", "Fallo al exportar página", e);
-                    runOnUiThread(() -> toast(getString(R.string.notice_export_failed)));
-                }
-            });
+            saveMediaExport(opts, uri, null);
         } else if (requestCode == REQ_EXPORT_BACKUP && pendingBackupNotebookId != null) {
             final UUID nbId = pendingBackupNotebookId;
             pendingBackupNotebookId = null;
@@ -597,10 +598,12 @@ public final class MainActivity extends Activity {
      */
     private void captureCoverIfEligible(boolean forceCurrentPage, boolean showToast) {
         if (activeNotebook == null || activePage == null) return;
+        boolean usePagePreview = !forceCurrentPage && !activeNotebook.dedicatedCoverPage
+                && (activeNotebook.coverMode == null || activeNotebook.coverMode == Enums.CoverMode.NONE);
         if (!forceCurrentPage) {
-            if (!activeNotebook.dedicatedCoverPage || activePageIndex != 0) return;
+            if (activePageIndex != 0 || (!activeNotebook.dedicatedCoverPage && !usePagePreview)) return;
             if (activeNotebook.coverMode == Enums.CoverMode.PHOTO) return;
-            if (activePage.isEmpty()) return;
+            if (!usePagePreview && activePage.isEmpty()) return;
         } else if (activePage.isEmpty()) {
             if (showToast) toast(getString(R.string.notice_cover_page_empty));
             return;
@@ -609,7 +612,8 @@ public final class MainActivity extends Activity {
         final NotebookMeta targetMeta = activeNotebook;
         final PageModel snap = CanvasExporter.snapshotPage(activePage);
         exportExecutor.submit(() -> {
-            boolean saved = repository.saveDrawnCoverFromPage(targetMeta, snap);
+            boolean saved = usePagePreview ? repository.updatePagePreview(targetMeta.notebookId, snap)
+                    : repository.saveDrawnCoverFromPage(targetMeta, snap);
             if (saved) {
                 runOnUiThread(() -> {
                     libraryView.invalidateCover(targetMeta.notebookId);
@@ -644,19 +648,76 @@ public final class MainActivity extends Activity {
 
     // ---- SAF, idioma ES/EN automático/manual y pantalla 144 Hz ----
 
-    private void launchMediaExportSaf(CanvasExporter.Options options) {
-        this.pendingExportOptions = options;
+    private void launchMediaExport(CanvasExporter.Options options) {
+        if (activePage == null) return;
+        if (mediaExportInProgress || pendingExportOptions != null) {
+            toast(getString(R.string.notice_export_in_progress));
+            return;
+        }
         String baseName = sanitizeFileName(activeNotebook != null ? activeNotebook.title : "Lienzo")
                 + "-p" + (activePageIndex + 1) + (options.isPdf ? ".pdf" : ".png");
+        if (!options.isPdf) {
+            saveMediaExport(options, null, baseName);
+            return;
+        }
+        pendingExportOptions = options;
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
-                .setType(options.isPdf ? "application/pdf" : "image/png")
+                .setType("application/pdf")
                 .putExtra(Intent.EXTRA_TITLE, baseName);
         try {
             startActivityForResult(intent, REQ_EXPORT_MEDIA);
         } catch (ActivityNotFoundException ignored) {
             pendingExportOptions = null;
             toast(getString(R.string.notice_export_failed));
+        }
+    }
+
+    private void saveMediaExport(CanvasExporter.Options options, Uri document, String galleryName) {
+        final PageModel pageSnap = CanvasExporter.snapshotPage(activePage);
+        final Rect2D viewRect = workspaceView.getCanvasView().getCurrentViewWorldRect();
+        mediaExportInProgress = true;
+        exportExecutor.submit(() -> {
+            try {
+                if (options.isPdf) {
+                    CanvasExporter.ExportOutcome outcome = CanvasExporter.exportSnapshotToUri(
+                            this, pageSnap, viewRect, options, document);
+                    runOnUiThread(() -> onMediaExportSaved(document, "application/pdf", outcome));
+                } else {
+                    CanvasExporter.GalleryExport result = CanvasExporter.exportPngToGallery(
+                            this, pageSnap, viewRect, options, galleryName);
+                    runOnUiThread(() -> onMediaExportSaved(result.uri, "image/png", result.outcome));
+                }
+            } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                android.util.Log.e("LienzoExport", "Fallo al exportar página", e);
+                runOnUiThread(() -> {
+                    mediaExportInProgress = false;
+                    if (!isFinishing() && !isDestroyed()) toast(getString(R.string.notice_export_failed));
+                });
+            }
+        });
+    }
+
+    private void onMediaExportSaved(Uri uri, String mimeType, CanvasExporter.ExportOutcome outcome) {
+        mediaExportInProgress = false;
+        if (isFinishing() || isDestroyed()) return;
+        toast(getString(outcome.scaledDown ? R.string.notice_export_scaled : R.string.notice_export_saved));
+        pendingExportShare = new Intent(Intent.ACTION_SEND)
+                .setType(mimeType)
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        pendingExportShare.setClipData(ClipData.newRawUri(null, uri));
+        showPendingExportShare();
+    }
+
+    private void showPendingExportShare() {
+        if (!resumed || pendingExportShare == null || isFinishing() || isDestroyed()) return;
+        Intent share = pendingExportShare;
+        pendingExportShare = null;
+        try {
+            startActivity(Intent.createChooser(share, getString(R.string.export_share)));
+        } catch (ActivityNotFoundException | SecurityException e) {
+            toast(getString(R.string.notice_export_share_unavailable));
         }
     }
 

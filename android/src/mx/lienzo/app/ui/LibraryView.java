@@ -64,7 +64,7 @@ public final class LibraryView extends FrameLayout {
         void onOpenPenSetup();
         void onToggleLanguage();
         void onOpenGuide();
-        File resolveCoverFile(UUID notebookId);
+        File resolveCoverFile(UUID notebookId, boolean usePagePreview);
     }
 
     private final LibraryListener listener;
@@ -463,10 +463,11 @@ public final class LibraryView extends FrameLayout {
     }
 
     private Bitmap resolveCoverBitmap(NotebookMeta meta) {
-        if (meta == null || meta.coverMode == null || meta.coverMode == Enums.CoverMode.NONE) {
+        if (meta == null) {
             return null;
         }
-        File f = listener.resolveCoverFile(meta.notebookId);
+        boolean usePagePreview = meta.coverMode == null || meta.coverMode == Enums.CoverMode.NONE;
+        File f = listener.resolveCoverFile(meta.notebookId, usePagePreview);
         if (f == null || !f.isFile()) {
             return null;
         }

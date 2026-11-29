@@ -78,6 +78,10 @@
     <string name="export_include_template">Include paper lines/grid</string>
     <string name="export_printable_light">Printable light background</string>
     <string name="export_confirm">Choose destination</string>
+    <string name="export_save_gallery">Save to Gallery</string>
+    <string name="export_share">Share file</string>
+    <string name="notice_export_in_progress">Wait for the current export to finish.</string>
+    <string name="notice_export_share_unavailable">The file was saved. Could not open the share menu.</string>
     <string name="calibrator_title">Lenovo Pen Double-Tap Setup</string>
     <string name="calibrator_instructions">Double-tap the flat body of your Lenovo Tab Pen Pro now. LienzoApp will capture the exact hardware signal automatically.</string>
     <string name="calibrator_waiting">Listening for pen double-tap…</string>
@@ -112,6 +116,10 @@
     <string name="lasso_delete">Delete</string>
     <string name="lasso_clear">Done</string>
     <string name="lasso_edit_text">Edit text</string>
+    <string name="lasso_duplicate">Duplicate</string>
+    <string name="lasso_copy">Copy</string>
+    <string name="lasso_paste">Paste selection</string>
+    <string name="lasso_copied">Selection copied. Open More to paste it, even in another notebook.</string>
     <string name="voice_dialog_title">Voice &amp; Text Note</string>
     <string name="voice_hint">Speak or type your note…</string>
     <string name="voice_listening">Listening (%1$s)…</string>
@@ -148,10 +156,10 @@
     <string name="onboarding_start">Start</string>
     <string name="onboarding_slide1_title">Double-tap &amp; dynamic eraser</string>
     <string name="onboarding_slide1_body">Double-tap your pen (Lenovo or M-Pencil) to toggle Precision Eraser. Erase faster with pressure to widen it.</string>
-    <string name="onboarding_slide2_title">Hold tip for SAO radial menu</string>
-    <string name="onboarding_slide2_body">Hold the pen still until it buzzes to open SAO cleanly. Drag the top or bottom arc to resize and auto-switch tool.</string>
-    <string name="onboarding_slide3_title">Dockable pill &amp; palm rejection</string>
-    <string name="onboarding_slide3_body">Drag the tool pill to any corner or top center. Rest your palm freely and zoom with two fingers.</string>
+    <string name="onboarding_slide2_title">Open the circular menu</string>
+    <string name="onboarding_slide2_body">Hold the pen tip still on the page until the circular menu opens. Move the top control to change the stroke width.</string>
+    <string name="onboarding_slide3_title">Move the tools button</string>
+    <string name="onboarding_slide3_body">Tap the round button to choose a drawing tool. Press and drag it to a corner or to the center of the toolbar.</string>
     <string name="onboarding_slide4_title">Graphite, Smart Shapes &amp; Fill</string>
     <string name="onboarding_slide4_body">Pause 0.5 s to snap lines and shapes. Hold 2.0 s or drop a color from SAO to fill closed shapes.</string>
     <string name="onboarding_slide5_title">Lasso, Voice &amp; Panels covers</string>

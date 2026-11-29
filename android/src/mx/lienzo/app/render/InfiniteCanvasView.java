@@ -24,6 +24,7 @@ import mx.lienzo.app.ui.SaoRadialOverlay;
 import mx.lienzo.core.engine.CommandHistory;
 import mx.lienzo.core.engine.GestureArbiter;
 import mx.lienzo.core.engine.PrecisionEraseSession;
+import mx.lienzo.core.engine.SelectionClipboard;
 import mx.lienzo.core.engine.SelectionTransform;
 import mx.lienzo.core.engine.WorldCamera;
 import mx.lienzo.core.geometry.ContourFillDetector;
@@ -184,6 +185,7 @@ public final class InfiniteCanvasView extends View {
 
     private int lassoInteraction = LASSO_IDLE;
     private LassoSelector.Selection activeSelection = null;
+    private SelectionClipboard selectionClipboard;
     private double[] lassoPtsX = new double[256];
     private double[] lassoPtsY = new double[256];
     private int lassoPtsCount = 0;
@@ -946,6 +948,52 @@ public final class InfiniteCanvasView extends View {
 
     public boolean hasActiveSelection() {
         return activeSelection != null && !activeSelection.isEmpty();
+    }
+
+    public boolean copyActiveSelection() {
+        SelectionClipboard copy = captureActiveSelection();
+        if (copy == null) return false;
+        selectionClipboard = copy;
+        return true;
+    }
+
+    public boolean canPasteSelection() {
+        return page != null && selectionClipboard != null;
+    }
+
+    public void pasteSelection() {
+        if (!canPasteSelection()) return;
+        Rect2D view = getCurrentViewWorldRect();
+        insertSelection(selectionClipboard, view.centerX(), view.centerY());
+    }
+
+    public void duplicateActiveSelection() {
+        SelectionClipboard copy = captureActiveSelection();
+        if (copy == null) return;
+        Rect2D view = getCurrentViewWorldRect();
+        double offset = 28f * density / camera.getPxPerPt();
+        double x = activeSelection.bounds.centerX();
+        double y = activeSelection.bounds.centerY();
+        insertSelection(copy, x + (x + 2 * offset <= view.maxX ? offset : -offset),
+                y + (y + 2 * offset <= view.maxY ? offset : -offset));
+    }
+
+    private SelectionClipboard captureActiveSelection() {
+        return page != null && hasActiveSelection() ? SelectionClipboard.capture(page, activeSelection) : null;
+    }
+
+    private void insertSelection(SelectionClipboard copy, double centerX, double centerY) {
+        clearSelection();
+        setActiveTool(Enums.ToolType.LASSO, false);
+        activeSelection = copy.paste(page, centerX, centerY);
+        lassoPreviewAnchorX = activeSelection.bounds.centerX();
+        lassoPreviewAnchorY = activeSelection.bounds.centerY();
+        if (canvasListener != null) {
+            canvasListener.onLassoSelectionChanged(true, activeSelection.textBoxIds.size() == 1);
+        }
+        scheduleAutosave(true);
+        notifyHud();
+        invalidate();
     }
 
     /** Devuelve la caja de texto si la selección Lazo actual contiene exactamente 1 TextBox. */

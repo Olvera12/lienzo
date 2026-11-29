@@ -4,6 +4,7 @@ import mx.lienzo.core.engine.CommandHistory;
 import mx.lienzo.core.engine.GestureArbiter;
 import mx.lienzo.core.engine.PrecisionEraseSession;
 import mx.lienzo.core.engine.SaoArcController;
+import mx.lienzo.core.engine.SelectionClipboard;
 import mx.lienzo.core.engine.SelectionTransform;
 import mx.lienzo.core.engine.WorldCamera;
 import mx.lienzo.core.geometry.ContourFillDetector;
@@ -30,6 +31,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.zip.CRC32;
 
@@ -56,6 +58,8 @@ public final class CoreTestRunner {
         testSmartShapeRecognizerAllFiveShapes();
         testContourFillSingleMultiAndBackgroundFallback();
         testLassoSelectionAffineTransformAndAtomicUndo();
+        testDuplicateSelectionWithAtomicUndo();
+        testCopySelectionAcrossPagesAndReopen();
         testBinaryCodecV11PayloadFillsTextBoxAndUnknownPreservation();
         testNotebookMetaCoverModesAndDefaults();
 
@@ -668,6 +672,86 @@ public final class CoreTestRunner {
 
         List<Stroke> forwardDecoded = LienzoBinaryCodec.decode(rebuilt.toByteArray());
         assertEq(2, forwardDecoded.size(), "Bloque TLV futuro omitido limpiamente por longitud");
+        passed++;
+    }
+
+    private static void testDuplicateSelectionWithAtomicUndo() {
+        PageModel page = new PageModel(UUID.randomUUID());
+        Stroke first = makeSampleStroke(10);
+        Stroke second = makeSampleStroke(40);
+        page.addStrokeRaw(first);
+        page.addStrokeRaw(second);
+        Rect2D bounds = page.computeContentBounds();
+        LassoSelector.Selection selected = new LassoSelector.Selection(
+                Set.of(first.id, second.id), Set.of(), Set.of(), bounds);
+        SelectionClipboard copy = SelectionClipboard.capture(page, selected);
+        LassoSelector.Selection duplicated = copy.paste(page, bounds.centerX() + 12, bounds.centerY() + 16);
+        assertEq(4, page.strokeCount(), "Duplicar añade dos trazos");
+        assertEq(2, duplicated.totalCount(), "Solo se seleccionan los duplicados");
+        Stroke firstCopy = page.getStrokeAt(2);
+        assertTrue(duplicated.strokeIds.contains(firstCopy.id) && !firstCopy.id.equals(first.id),
+                "El duplicado tiene un identificador propio");
+        assertEq(first.originX + 12, firstCopy.originX, 1e-6, "Desplazamiento horizontal del duplicado");
+        assertEq(first.originY + 16, firstCopy.originY, 1e-6, "Desplazamiento vertical del duplicado");
+        assertTrue(page.history.undo(page), "Deshacer duplicación");
+        assertEq(2, page.strokeCount(), "Deshacer retira el grupo completo");
+        assertTrue(page.getStrokeAt(0) == first && page.getStrokeAt(1) == second, "Se conservan los originales");
+        assertTrue(page.history.redo(page), "Rehacer duplicación");
+        assertTrue(page.getStrokeAt(2).id.equals(firstCopy.id), "Rehacer restaura la identidad de la copia");
+        passed++;
+    }
+
+    private static void testCopySelectionAcrossPagesAndReopen() throws IOException {
+        PageModel source = new PageModel(UUID.randomUUID());
+        ColorToken ink = ColorToken.literal(0xFF4C5A92);
+        Stroke stroke = new Stroke(UUID.randomUUID(), Enums.ToolType.HIGHLIGHTER, ink, 12f, 0.4f,
+                20, 30, new float[] { 0, 15 }, new float[] { 0, 12 },
+                new float[] { 0.4f, 0.8f }, new int[] { 0, 20 }, 100L);
+        FillRegion fill = new FillRegion(UUID.randomUUID(), ink, 0.5f, 100L,
+                25, 30, new float[] { 0, 16, 0 }, new float[] { 0, 0, 16 });
+        TextBox text = new TextBox(UUID.randomUUID(), 23, 28, 70f, 36f, 16f, ink, 1f,
+                TextBox.FLAG_BOLD, "Tinta vectorial", 100L);
+        source.addStrokeRaw(stroke);
+        source.addFillRaw(fill);
+        source.addTextBoxRaw(text);
+        SelectionClipboard clipboard = SelectionClipboard.capture(source, new LassoSelector.Selection(
+                Set.of(stroke.id), Set.of(fill.id), Set.of(text.id), source.computeContentBounds()));
+
+        PageModel destination = new PageModel(UUID.randomUUID());
+        Stroke existing = makeSampleStroke(-90);
+        destination.addStrokeRaw(existing);
+        LassoSelector.Selection pasted = clipboard.paste(destination, 250, -130);
+        assertEq(3, pasted.totalCount(), "Se pegan trazo, relleno y texto");
+        assertEq(250, pasted.bounds.centerX(), 1e-6, "Se centra en el destino");
+        assertEq(-130, pasted.bounds.centerY(), 1e-6, "Se centra en el destino vertical");
+        Stroke pastedStroke = destination.getStrokeAt(1);
+        assertTrue(pastedStroke.color.equals(ink) && pastedStroke.tool == stroke.tool, "Se conserva el estilo");
+        assertEq(stroke.baseWidthPt, pastedStroke.baseWidthPt, 1e-6, "Se conserva el grosor");
+        assertEq(stroke.opacity, pastedStroke.opacity, 1e-6, "Se conserva la opacidad");
+        assertEq(stroke.pressure[1], pastedStroke.pressure[1], 1e-6, "Se conserva la presión");
+        assertTrue(!stroke.id.equals(pastedStroke.id) && stroke.dx != pastedStroke.dx, "Copia independiente");
+        assertTrue(pasted.fillIds.contains(destination.getFillAt(0).id) && !pasted.fillIds.contains(fill.id),
+                "El relleno recibe otro identificador");
+        assertTrue(pasted.textBoxIds.contains(destination.getTextBoxAt(0).id) && !pasted.textBoxIds.contains(text.id),
+                "El texto recibe otro identificador");
+        byte[] saved = LienzoBinaryCodec.encodePage(destination.snapshotPayload());
+        PageModel reopened = new PageModel(destination.pageId);
+        reopened.loadInitialPayload(LienzoBinaryCodec.decodePage(saved));
+        assertEq(2, reopened.strokeCount(), "Se conservan ambos trazos al reabrir");
+        assertEq(1, reopened.fillCount(), "Se conserva el relleno al reabrir");
+        assertTrue(reopened.getTextBoxAt(0).text.equals(text.text), "Se conserva el texto al reabrir");
+        assertTrue(destination.history.undo(destination), "Deshacer pegado en destino");
+        assertEq(1, destination.strokeCount(), "El trazo previo del destino permanece");
+        assertTrue(destination.getStrokeAt(0) == existing, "El trazo previo del destino es el original");
+        assertEq(0, destination.fillCount(), "Se retira el relleno pegado");
+        assertEq(0, destination.textBoxCount(), "Se retira el texto pegado");
+        assertEq(1, source.strokeCount(), "Deshacer en destino no modifica el origen");
+        assertEq(1, source.fillCount(), "El relleno original permanece");
+        assertEq(1, source.textBoxCount(), "El texto original permanece");
+        assertTrue(destination.history.redo(destination), "Rehacer recupera ambos tipos del grupo");
+        assertEq(2, destination.strokeCount(), "Rehacer recupera el trazo");
+        assertEq(1, destination.fillCount(), "Rehacer recupera el relleno");
+        assertEq(1, destination.textBoxCount(), "Rehacer recupera el texto");
         passed++;
     }
 

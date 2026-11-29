@@ -78,6 +78,10 @@
     <string name="export_include_template">Incluir renglones/cuadrícula</string>
     <string name="export_printable_light">Fondo claro para imprimir</string>
     <string name="export_confirm">Elegir ubicación</string>
+    <string name="export_save_gallery">Guardar en Galería</string>
+    <string name="export_share">Compartir archivo</string>
+    <string name="notice_export_in_progress">Espera a que termine la exportación.</string>
+    <string name="notice_export_share_unavailable">El archivo se guardó. No se pudo abrir el menú para compartir.</string>
     <string name="calibrator_title">Calibrar Doble Toque de Pluma</string>
     <string name="calibrator_instructions">Toca dos veces el cuerpo plano de tu Lenovo Tab Pen Pro ahora. LienzoApp capturará automáticamente la señal exacta del hardware.</string>
     <string name="calibrator_waiting">Esperando doble toque de la pluma…</string>
@@ -112,6 +116,10 @@
     <string name="lasso_delete">Borrar</string>
     <string name="lasso_clear">Listo</string>
     <string name="lasso_edit_text">Editar texto</string>
+    <string name="lasso_duplicate">Duplicar</string>
+    <string name="lasso_copy">Copiar</string>
+    <string name="lasso_paste">Pegar selección</string>
+    <string name="lasso_copied">Selección copiada. Abre Más para pegarla, incluso en otra libreta.</string>
     <string name="voice_dialog_title">Nota de Voz y Texto</string>
     <string name="voice_hint">Habla o escribe tu nota…</string>
     <string name="voice_listening">Escuchando (%1$s)…</string>
@@ -148,10 +156,10 @@
     <string name="onboarding_start">Empezar</string>
     <string name="onboarding_slide1_title">Doble toque y borrador dinámico</string>
     <string name="onboarding_slide1_body">Haz doble toque en tu pluma (Lenovo o M-Pencil) para alternar el borrador. Pasa rápido con presión para ampliarlo.</string>
-    <string name="onboarding_slide2_title">Punta quieta para abrir menú SAO</string>
-    <string name="onboarding_slide2_body">Apoya la punta hasta que vibre para abrir SAO sin rayas. Desliza el arco superior o inferior para ajustar grosor y cambiar herramienta.</string>
-    <string name="onboarding_slide3_title">Píldora anclable y rechazo de palma</string>
-    <string name="onboarding_slide3_body">Arrastra la píldora a cualquier esquina o arriba al centro. Apoya la mano sin miedo y haz zoom con dos dedos.</string>
+    <string name="onboarding_slide2_title">Abre el menú circular</string>
+    <string name="onboarding_slide2_body">Mantén la punta del lápiz apoyada y quieta hasta que se abra el menú circular. Mueve el control de arriba para cambiar el grosor.</string>
+    <string name="onboarding_slide3_title">Mueve el botón de herramientas</string>
+    <string name="onboarding_slide3_body">Toca el botón redondo para elegir con qué dibujar. Mantenlo presionado y arrástralo a una esquina o al centro de la barra.</string>
     <string name="onboarding_slide4_title">Lápiz grafito, Formas y Relleno</string>
     <string name="onboarding_slide4_body">Pausa 0.5 s para perfeccionar figuras y flechas. Mantén 2.0 s o suelta un color desde SAO para rellenar.</string>
     <string name="onboarding_slide5_title">Lazo, Voz y portadas estilo Panels</string>

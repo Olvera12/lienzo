@@ -232,7 +232,31 @@ public final class NotebookRepository {
      * Si la página está vacía, no genera portada (mantiene estética de carpeta limpia Panels).
      */
     public boolean saveDrawnCoverFromPage(NotebookMeta meta, PageModel pageSnap) {
-        if (meta == null || pageSnap == null || pageSnap.isEmpty()) {
+        if (meta == null || !renderCoverFromPage(getCoverFile(meta.notebookId), pageSnap)) {
+            return false;
+        }
+        meta.coverMode = Enums.CoverMode.DRAWN;
+        meta.updatedAtMs = System.currentTimeMillis();
+        writeManifestAtomic(meta.notebookId, meta);
+        return true;
+    }
+
+    public File getPagePreviewFile(UUID notebookId) {
+        return new File(notebookDir(notebookId), "page-preview.jpg");
+    }
+
+    public boolean updatePagePreview(UUID notebookId, PageModel pageSnap) {
+        File file = getPagePreviewFile(notebookId);
+        if (pageSnap.isEmpty()) {
+            boolean existed = file.isFile();
+            new AtomicFile(file).delete();
+            return existed;
+        }
+        return renderCoverFromPage(file, pageSnap);
+    }
+
+    private boolean renderCoverFromPage(File destination, PageModel pageSnap) {
+        if (pageSnap == null || pageSnap.isEmpty()) {
             return false;
         }
         Rect2D bounds = pageSnap.computeContentBounds().inflated(28.0);
@@ -267,17 +291,14 @@ public final class NotebookRepository {
             boolean showTmpl = pageSnap.template != Enums.TemplateType.BLANK;
             renderer.renderPage(canvas, pageSnap, cam, templateRenderer,
                     COVER_WIDTH_PX, COVER_HEIGHT_PX, showTmpl, false, null, 0f, 0f, false);
-            writeCoverBitmapAtomic(meta.notebookId, bmp);
+            writeCoverBitmapAtomic(destination, bmp);
         } catch (IOException e) {
-            Log.e("LienzoStorage", "Error al renderizar portada dibujada para " + meta.notebookId, e);
+            Log.e("LienzoStorage", "Error al renderizar portada en " + destination, e);
             return false;
         } finally {
             bmp.recycle();
         }
 
-        meta.coverMode = Enums.CoverMode.DRAWN;
-        meta.updatedAtMs = System.currentTimeMillis();
-        writeManifestAtomic(meta.notebookId, meta);
         return true;
     }
 
@@ -323,9 +344,13 @@ public final class NotebookRepository {
 
     /** Escribe cover.jpg usando AtomicFile para evitar portadas a medio escribir. */
     private void writeCoverBitmapAtomic(UUID nbId, Bitmap bitmap) throws IOException {
-        File dir = notebookDir(nbId);
+        writeCoverBitmapAtomic(getCoverFile(nbId), bitmap);
+    }
+
+    private void writeCoverBitmapAtomic(File destination, Bitmap bitmap) throws IOException {
+        File dir = destination.getParentFile();
         if (!dir.exists()) dir.mkdirs();
-        AtomicFile af = new AtomicFile(new File(dir, "cover.jpg"));
+        AtomicFile af = new AtomicFile(destination);
         FileOutputStream fos = null;
         try {
             fos = af.startWrite();

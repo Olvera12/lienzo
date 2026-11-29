@@ -2,6 +2,7 @@ package mx.lienzo.app.ui;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -170,28 +171,29 @@ public final class VectorIcons {
         path.reset();
         switch (icon) {
             case BACK:
-                canvas.drawLine(cx + s * 0.65f, cy, cx - s * 0.65f, cy, stroke);
-                path.moveTo(cx - s * 0.15f, cy - s * 0.55f);
-                path.lineTo(cx - s * 0.7f, cy);
-                path.lineTo(cx - s * 0.15f, cy + s * 0.55f);
+                canvas.drawLine(cx + s * 0.62f, cy, cx - s * 0.58f, cy, stroke);
+                path.moveTo(cx - s * 0.12f, cy - s * 0.52f);
+                path.lineTo(cx - s * 0.62f, cy);
+                path.lineTo(cx - s * 0.12f, cy + s * 0.52f);
                 canvas.drawPath(path, stroke);
                 break;
 
             case UNDO:
-                rect.set(cx - s * 0.45f, cy - s * 0.25f, cx + s * 0.72f, cy + s * 0.85f);
-                canvas.drawArc(rect, -110f, 165f, false, stroke);
-                path.moveTo(cx - s * 0.18f, cy - s * 0.62f);
-                path.lineTo(cx - s * 0.65f, cy - s * 0.22f);
-                path.lineTo(cx - s * 0.18f, cy + s * 0.18f);
+                // Arco limpio con punta abierta estilo Apple Freeform / GoodNotes.
+                rect.set(cx - s * 0.42f, cy - s * 0.24f, cx + s * 0.64f, cy + s * 0.72f);
+                canvas.drawArc(rect, -90f, 195f, false, stroke);
+                path.moveTo(cx - s * 0.18f, cy - s * 0.56f);
+                path.lineTo(cx - s * 0.58f, cy - s * 0.20f);
+                path.lineTo(cx - s * 0.18f, cy + s * 0.16f);
                 canvas.drawPath(path, stroke);
                 break;
 
             case REDO:
-                rect.set(cx - s * 0.72f, cy - s * 0.25f, cx + s * 0.45f, cy + s * 0.85f);
-                canvas.drawArc(rect, -70f, -165f, false, stroke);
-                path.moveTo(cx + s * 0.18f, cy - s * 0.62f);
-                path.lineTo(cx + s * 0.65f, cy - s * 0.22f);
-                path.lineTo(cx + s * 0.18f, cy + s * 0.18f);
+                rect.set(cx - s * 0.64f, cy - s * 0.24f, cx + s * 0.42f, cy + s * 0.72f);
+                canvas.drawArc(rect, -90f, -195f, false, stroke);
+                path.moveTo(cx + s * 0.18f, cy - s * 0.56f);
+                path.lineTo(cx + s * 0.58f, cy - s * 0.20f);
+                path.lineTo(cx + s * 0.18f, cy + s * 0.16f);
                 canvas.drawPath(path, stroke);
                 break;
 
@@ -207,61 +209,51 @@ public final class VectorIcons {
                 break;
 
             case PAPER:
-                rect.set(cx - s * 0.65f, cy - s * 0.72f, cx + s * 0.65f, cy + s * 0.72f);
+                // Hoja limpia con dos renglones sobrios (sin cruz central recargada).
+                rect.set(cx - s * 0.55f, cy - s * 0.68f, cx + s * 0.55f, cy + s * 0.68f);
                 canvas.drawRoundRect(rect, s * 0.16f, s * 0.16f, stroke);
-                canvas.drawLine(cx - s * 0.38f, cy - s * 0.25f, cx + s * 0.38f, cy - s * 0.25f, stroke);
-                canvas.drawLine(cx - s * 0.38f, cy + s * 0.15f, cx + s * 0.38f, cy + s * 0.15f, stroke);
-                canvas.drawLine(cx, cy - s * 0.52f, cx, cy + s * 0.48f, stroke);
+                canvas.drawLine(cx - s * 0.30f, cy - s * 0.22f, cx + s * 0.30f, cy - s * 0.22f, stroke);
+                canvas.drawLine(cx - s * 0.30f, cy + s * 0.16f, cx + s * 0.30f, cy + s * 0.16f, stroke);
                 break;
 
             case SHAPES:
-                // Triángulo arriba-izq + círculo abajo-der: reconoce Smart Shapes de inmediato.
-                path.moveTo(cx - s * 0.22f, cy - s * 0.75f);
-                path.lineTo(cx - s * 0.78f, cy + s * 0.22f);
-                path.lineTo(cx + s * 0.25f, cy + s * 0.22f);
+                // Círculo arriba-izq + triángulo abajo-der separados limpiamente.
+                canvas.drawCircle(cx - s * 0.30f, cy - s * 0.30f, s * 0.34f, stroke);
+                path.moveTo(cx + s * 0.24f, cy - s * 0.08f);
+                path.lineTo(cx + s * 0.68f, cy + s * 0.64f);
+                path.lineTo(cx - s * 0.20f, cy + s * 0.64f);
                 path.close();
                 canvas.drawPath(path, stroke);
-                canvas.drawCircle(cx + s * 0.36f, cy + s * 0.32f, s * 0.42f, stroke);
                 break;
 
             case MIC:
-                rect.set(cx - s * 0.28f, cy - s * 0.78f, cx + s * 0.28f, cy + s * 0.15f);
-                canvas.drawRoundRect(rect, s * 0.28f, s * 0.28f, stroke);
-                rect.set(cx - s * 0.55f, cy - s * 0.35f, cx + s * 0.55f, cy + s * 0.46f);
+                rect.set(cx - s * 0.26f, cy - s * 0.68f, cx + s * 0.26f, cy + s * 0.14f);
+                canvas.drawRoundRect(rect, s * 0.26f, s * 0.26f, stroke);
+                rect.set(cx - s * 0.52f, cy - s * 0.34f, cx + s * 0.52f, cy + s * 0.48f);
                 canvas.drawArc(rect, 0f, 180f, false, stroke);
-                canvas.drawLine(cx, cy + s * 0.46f, cx, cy + s * 0.80f, stroke);
-                canvas.drawLine(cx - s * 0.35f, cy + s * 0.80f, cx + s * 0.35f, cy + s * 0.80f, stroke);
+                canvas.drawLine(cx, cy + s * 0.48f, cx, cy + s * 0.76f, stroke);
                 break;
 
             case STYLUS_LOCK:
-                // Pluma inclinada + candado mini (Solo lápiz ON).
-                path.moveTo(cx - s * 0.72f, cy + s * 0.65f);
-                path.lineTo(cx + s * 0.25f, cy - s * 0.65f);
-                path.lineTo(cx + s * 0.55f, cy - s * 0.38f);
-                path.lineTo(cx - s * 0.42f, cy + s * 0.68f);
-                path.close();
-                canvas.drawPath(path, stroke);
-                rect.set(cx + s * 0.18f, cy + s * 0.18f, cx + s * 0.78f, cy + s * 0.72f);
-                canvas.drawRoundRect(rect, s * 0.12f, s * 0.12f, fill);
-                rect.set(cx + s * 0.30f, cy - s * 0.08f, cx + s * 0.66f, cy + s * 0.28f);
+                // Candado minimalista nítido (Solo lápiz ON).
+                rect.set(cx - s * 0.50f, cy - s * 0.04f, cx + s * 0.50f, cy + s * 0.68f);
+                canvas.drawRoundRect(rect, s * 0.16f, s * 0.16f, stroke);
+                rect.set(cx - s * 0.32f, cy - s * 0.62f, cx + s * 0.32f, cy + s * 0.06f);
                 canvas.drawArc(rect, 180f, 180f, false, stroke);
                 break;
 
             case STYLUS_UNLOCK:
-                // Pluma + toque abierto (Dedo libre).
-                path.moveTo(cx - s * 0.72f, cy + s * 0.65f);
-                path.lineTo(cx + s * 0.40f, cy - s * 0.68f);
-                path.lineTo(cx + s * 0.72f, cy - s * 0.38f);
-                path.lineTo(cx - s * 0.40f, cy + s * 0.70f);
-                path.close();
-                canvas.drawPath(path, stroke);
-                canvas.drawCircle(cx + s * 0.46f, cy + s * 0.46f, s * 0.22f, stroke);
+                // Candado abierto minimalista (Dedo libre).
+                rect.set(cx - s * 0.50f, cy - s * 0.04f, cx + s * 0.50f, cy + s * 0.68f);
+                canvas.drawRoundRect(rect, s * 0.16f, s * 0.16f, stroke);
+                rect.set(cx - s * 0.32f, cy - s * 0.64f, cx + s * 0.32f, cy + s * 0.04f);
+                canvas.drawArc(rect, 180f, 130f, false, stroke);
                 break;
 
             case MORE:
-                canvas.drawCircle(cx - s * 0.52f, cy, s * 0.14f, fill);
-                canvas.drawCircle(cx, cy, s * 0.14f, fill);
-                canvas.drawCircle(cx + s * 0.52f, cy, s * 0.14f, fill);
+                canvas.drawCircle(cx - s * 0.50f, cy, s * 0.13f, fill);
+                canvas.drawCircle(cx, cy, s * 0.13f, fill);
+                canvas.drawCircle(cx + s * 0.50f, cy, s * 0.13f, fill);
                 break;
 
             case PLUS:
@@ -284,70 +276,37 @@ public final class VectorIcons {
                 break;
 
             case PEN:
-                path.moveTo(cx - s * 0.70f, cy + s * 0.70f);
-                path.lineTo(cx - s * 0.20f, cy + s * 0.55f);
-                path.lineTo(cx + s * 0.72f, cy - s * 0.37f);
-                path.lineTo(cx + s * 0.37f, cy - s * 0.72f);
-                path.lineTo(cx - s * 0.55f, cy + s * 0.20f);
-                path.close();
-                canvas.drawPath(path, stroke);
-                canvas.drawLine(cx - s * 0.70f, cy + s * 0.70f, cx + s * 0.15f, cy - s * 0.15f, stroke);
+                drawNib(canvas, cx, cy, s, fill, path);
                 break;
 
             case PENCIL:
-                path.moveTo(cx - s * 0.72f, cy + s * 0.72f);
-                path.lineTo(cx - s * 0.18f, cy + s * 0.56f);
-                path.lineTo(cx + s * 0.72f, cy - s * 0.34f);
-                path.lineTo(cx + s * 0.34f, cy - s * 0.72f);
-                path.lineTo(cx - s * 0.56f, cy + s * 0.18f);
-                path.close();
-                path.moveTo(cx - s * 0.52f, cy + s * 0.16f);
-                path.lineTo(cx - s * 0.16f, cy + s * 0.52f);
-                path.moveTo(cx + s * 0.16f, cy - s * 0.52f);
-                path.lineTo(cx + s * 0.52f, cy - s * 0.16f);
-                canvas.drawPath(path, stroke);
+                drawPencil(canvas, cx, cy, s, fill, path);
                 break;
 
             case HIGHLIGHTER:
-                path.moveTo(cx - s * 0.70f, cy + s * 0.65f);
-                path.lineTo(cx - s * 0.10f, cy + s * 0.65f);
-                path.lineTo(cx + s * 0.70f, cy - s * 0.15f);
-                path.lineTo(cx + s * 0.15f, cy - s * 0.70f);
-                path.lineTo(cx - s * 0.65f, cy + s * 0.10f);
-                path.close();
-                canvas.drawPath(path, stroke);
+                drawHighlighter(canvas, cx, cy, s, fill, path);
                 break;
 
             case ERASER_PRECISION:
-                // Dibujo vectorial claro de goma de borrar con línea sólida + punto de precisión.
-                path.moveTo(cx - s * 0.70f, cy + s * 0.20f);
-                path.lineTo(cx + s * 0.12f, cy - s * 0.62f);
-                path.lineTo(cx + s * 0.72f, cy - s * 0.02f);
-                path.lineTo(cx - s * 0.04f, cy + s * 0.65f);
-                path.lineTo(cx - s * 0.45f, cy + s * 0.65f);
-                path.close();
-                canvas.drawPath(path, stroke);
-                canvas.drawLine(cx - s * 0.25f, cy - s * 0.24f, cx + s * 0.34f, cy + s * 0.35f, stroke);
-                canvas.drawLine(cx - s * 0.65f, cy + s * 0.68f, cx + s * 0.68f, cy + s * 0.68f, stroke);
-                canvas.drawCircle(cx + s * 0.62f, cy - s * 0.52f, s * 0.16f, fill);
-                break;
-
             case ERASER_STROKE:
-                // Dibujo vectorial de goma de borrar con línea punteada (borra trazo completo).
-                path.moveTo(cx - s * 0.70f, cy + s * 0.20f);
-                path.lineTo(cx + s * 0.12f, cy - s * 0.62f);
-                path.lineTo(cx + s * 0.72f, cy - s * 0.02f);
-                path.lineTo(cx - s * 0.04f, cy + s * 0.65f);
-                path.lineTo(cx - s * 0.45f, cy + s * 0.65f);
-                path.close();
-                canvas.drawPath(path, stroke);
-                canvas.drawLine(cx - s * 0.65f, cy + s * 0.68f, cx + s * 0.68f, cy + s * 0.68f, dashed);
+                drawEraser(canvas, cx, cy, s, fill);
+                if (icon == Icon.ERASER_PRECISION) {
+                    canvas.drawCircle(cx + s * 0.67f, cy + s * 0.64f, s * 0.13f, fill);
+                } else {
+                    canvas.drawLine(cx - s * 0.50f, cy + s * 0.90f, cx + s * 0.50f, cy + s * 0.90f, dashed);
+                }
                 break;
 
             case LASSO:
-                rect.set(cx - s * 0.72f, cy - s * 0.58f, cx + s * 0.72f, cy + s * 0.36f);
-                canvas.drawOval(rect, dashed);
-                canvas.drawLine(cx - s * 0.10f, cy + s * 0.36f, cx + s * 0.36f, cy + s * 0.78f, stroke);
+                path.moveTo(cx + s * 0.30f, cy + s * 0.38f);
+                path.cubicTo(cx - s * 0.18f, cy + s * 0.62f, cx - s * 0.77f, cy + s * 0.34f,
+                        cx - s * 0.77f, cy - s * 0.05f);
+                path.cubicTo(cx - s * 0.77f, cy - s * 0.44f, cx - s * 0.36f, cy - s * 0.67f,
+                        cx + s * 0.11f, cy - s * 0.67f);
+                path.cubicTo(cx + s * 0.98f, cy - s * 0.67f, cx + s * 0.86f, cy + s * 0.09f,
+                        cx + s * 0.30f, cy + s * 0.38f);
+                path.quadTo(cx + s * 0.50f, cy + s * 0.54f, cx + s * 0.75f, cy + s * 0.72f);
+                canvas.drawPath(path, dashed);
                 break;
 
             case PHOTO:
@@ -399,5 +358,101 @@ public final class VectorIcons {
                 canvas.drawLine(cx, cy, cx + s * 0.32f, cy + s * 0.18f, stroke);
                 break;
         }
+    }
+
+    private static void drawNib(Canvas canvas, float cx, float cy, float s, Paint fill, Path path) {
+        int saved = canvas.save();
+        canvas.rotate(45f, cx, cy);
+        path.moveTo(cx, cy + 0.94f * s);
+        path.quadTo(cx - 0.30f * s, cy + 0.29f * s, cx - 0.55f * s, cy - 0.08f * s);
+        path.quadTo(cx - 0.32f * s, cy - 0.32f * s, cx - 0.31f * s, cy - 0.72f * s);
+        path.lineTo(cx + 0.31f * s, cy - 0.72f * s);
+        path.quadTo(cx + 0.32f * s, cy - 0.32f * s, cx + 0.55f * s, cy - 0.08f * s);
+        path.quadTo(cx + 0.30f * s, cy + 0.29f * s, cx, cy + 0.94f * s);
+        path.close();
+        // El respiradero y la ranura dejan ver el fondo del botón.
+        path.moveTo(cx - 0.07f * s, cy + 0.78f * s);
+        path.lineTo(cx - 0.07f * s, cy + 0.18f * s);
+        path.cubicTo(cx - 0.33f * s, cy - 0.04f * s, cx + 0.33f * s, cy - 0.04f * s,
+                cx + 0.07f * s, cy + 0.18f * s);
+        path.lineTo(cx + 0.07f * s, cy + 0.78f * s);
+        path.lineTo(cx, cy + 0.94f * s);
+        path.close();
+        path.setFillType(Path.FillType.EVEN_ODD);
+        canvas.drawPath(path, fill);
+        path.setFillType(Path.FillType.WINDING);
+
+        int tint = fill.getColor();
+        fill.setColor(facetColor(tint));
+        canvas.drawRoundRect(cx - 0.34f * s, cy - 0.97f * s, cx + 0.34f * s,
+                cy - 0.69f * s, 0.06f * s, 0.06f * s, fill);
+        fill.setColor(tint);
+        canvas.restoreToCount(saved);
+    }
+
+    private static void drawPencil(Canvas canvas, float cx, float cy, float s, Paint fill, Path path) {
+        int saved = canvas.save();
+        canvas.rotate(45f, cx, cy);
+        canvas.drawRoundRect(cx - 0.27f * s, cy - 0.98f * s, cx + 0.27f * s,
+                cy + 0.38f * s, 0.11f * s, 0.11f * s, fill);
+
+        int tint = fill.getColor();
+        fill.setColor(facetColor(tint));
+        canvas.drawRect(cx + 0.01f * s, cy - 0.77f * s, cx + 0.27f * s, cy + 0.30f * s, fill);
+        path.moveTo(cx - 0.27f * s, cy + 0.30f * s);
+        path.lineTo(cx + 0.27f * s, cy + 0.30f * s);
+        path.lineTo(cx, cy + 0.96f * s);
+        path.close();
+        canvas.drawPath(path, fill);
+
+        fill.setColor(tint);
+        path.reset();
+        path.moveTo(cx - 0.09f * s, cy + 0.74f * s);
+        path.lineTo(cx + 0.09f * s, cy + 0.74f * s);
+        path.lineTo(cx, cy + 0.96f * s);
+        path.close();
+        canvas.drawPath(path, fill);
+        canvas.restoreToCount(saved);
+    }
+
+    private static void drawHighlighter(Canvas canvas, float cx, float cy, float s, Paint fill, Path path) {
+        int saved = canvas.save();
+        canvas.rotate(27f, cx, cy);
+        canvas.drawRoundRect(cx - 0.45f * s, cy - 0.83f * s, cx + 0.45f * s,
+                cy + 0.23f * s, 0.14f * s, 0.14f * s, fill);
+
+        int tint = fill.getColor();
+        fill.setColor(facetColor(tint));
+        canvas.drawRoundRect(cx - 0.35f * s, cy + 0.12f * s, cx + 0.35f * s,
+                cy + 0.49f * s, 0.12f * s, 0.12f * s, fill);
+        fill.setColor((tint & 0xFF000000) | 0x00DDA94F);
+        path.moveTo(cx - 0.27f * s, cy + 0.44f * s);
+        path.lineTo(cx + 0.27f * s, cy + 0.44f * s);
+        path.lineTo(cx + 0.27f * s, cy + 0.66f * s);
+        path.lineTo(cx - 0.27f * s, cy + 0.88f * s);
+        path.close();
+        canvas.drawPath(path, fill);
+        fill.setColor(tint);
+        canvas.restoreToCount(saved);
+    }
+
+    private static void drawEraser(Canvas canvas, float cx, float cy, float s, Paint fill) {
+        int saved = canvas.save();
+        canvas.rotate(-38f, cx, cy);
+        int tint = fill.getColor();
+        fill.setColor(facetColor(tint));
+        canvas.drawRoundRect(cx - 0.90f * s, cy - 0.39f * s, cx + 0.88f * s,
+                cy + 0.45f * s, 0.19f * s, 0.19f * s, fill);
+        fill.setColor(tint);
+        canvas.drawRoundRect(cx - 0.90f * s, cy - 0.39f * s, cx + 0.08f * s,
+                cy + 0.24f * s, 0.14f * s, 0.14f * s, fill);
+        canvas.drawRect(cx - 0.18f * s, cy - 0.39f * s, cx + 0.08f * s,
+                cy + 0.24f * s, fill);
+        canvas.restoreToCount(saved);
+    }
+
+    private static int facetColor(int tint) {
+        return Color.argb(Color.alpha(tint), Color.red(tint) * 70 / 100,
+                Color.green(tint) * 67 / 100, Color.blue(tint) * 63 / 100);
     }
 }

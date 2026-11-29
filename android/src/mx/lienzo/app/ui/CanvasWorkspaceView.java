@@ -97,7 +97,7 @@ public final class CanvasWorkspaceView extends FrameLayout {
     private final TextView toastPill;
     private final LinearLayout pageRailContainer;
     private final LinearLayout pageRailList;
-    private final LinearLayout lassoBar;
+    private final HorizontalScrollView lassoBar;
     private final TextView btnLassoEditText;
     private final LinearLayout voicePanel;
     private final EditText voiceEditText;
@@ -319,17 +319,31 @@ public final class CanvasWorkspaceView extends FrameLayout {
         addView(floatingPill, new LayoutParams(dp(56), dp(56), Gravity.TOP | Gravity.END));
 
         // 6. Barra flotante contextual de Lazo (solo visible cuando hay elementos seleccionados).
-        this.lassoBar = new LinearLayout(context);
-        lassoBar.setOrientation(LinearLayout.HORIZONTAL);
-        lassoBar.setGravity(Gravity.CENTER_VERTICAL);
-        lassoBar.setPadding(dp(10), dp(8), dp(10), dp(8));
+        this.lassoBar = new HorizontalScrollView(context);
         lassoBar.setBackground(makeRoundedSurface(0xFA24211F, HUD_PAPER_BORDER, 20));
         lassoBar.setVisibility(GONE);
+        LinearLayout lassoActions = new LinearLayout(context);
+        lassoActions.setGravity(Gravity.CENTER_VERTICAL);
+        lassoActions.setPadding(dp(10), dp(8), dp(10), dp(8));
+        lassoBar.addView(lassoActions, new HorizontalScrollView.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+
+        TextView btnLassoDuplicate = makeHudChip(context.getString(R.string.lasso_duplicate));
+        btnLassoDuplicate.setOnClickListener(v -> canvasView.duplicateActiveSelection());
+        lassoActions.addView(btnLassoDuplicate);
+
+        TextView btnLassoCopy = makeHudChip(context.getString(R.string.lasso_copy));
+        btnLassoCopy.setOnClickListener(v -> {
+            if (canvasView.copyActiveSelection()) {
+                showSubtleToast(context.getString(R.string.lasso_copied));
+            }
+        });
+        lassoActions.addView(btnLassoCopy, chipMargins(8));
 
         TextView btnLassoDel = makeStyledChip(context.getString(R.string.lasso_delete),
                 HUD_LOCK_ON_BG, HUD_LOCK_ON_BORDER);
         btnLassoDel.setOnClickListener(v -> canvasView.deleteActiveSelection());
-        lassoBar.addView(btnLassoDel);
+        lassoActions.addView(btnLassoDel, chipMargins(8));
 
         this.btnLassoEditText = makeStyledChip(context.getString(R.string.lasso_edit_text),
                 HUD_PAPER_BG, HUD_PAPER_BORDER);
@@ -338,11 +352,11 @@ public final class CanvasWorkspaceView extends FrameLayout {
             TextBox selBox = canvasView.getSingleSelectedTextBox();
             if (selBox != null) openVoiceComposer(selBox);
         });
-        lassoBar.addView(btnLassoEditText, chipMargins(8));
+        lassoActions.addView(btnLassoEditText, chipMargins(8));
 
         TextView btnLassoDone = makeHudChip(context.getString(R.string.lasso_clear));
         btnLassoDone.setOnClickListener(v -> canvasView.clearSelection());
-        lassoBar.addView(btnLassoDone, chipMargins(8));
+        lassoActions.addView(btnLassoDone, chipMargins(8));
 
         LayoutParams lassoLp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -542,6 +556,8 @@ public final class CanvasWorkspaceView extends FrameLayout {
 
         LayoutParams lassoLp = (LayoutParams) lassoBar.getLayoutParams();
         lassoLp.bottomMargin = bottom + dp(20);
+        lassoLp.leftMargin = left + dp(12);
+        lassoLp.rightMargin = right + dp(12);
         lassoBar.setLayoutParams(lassoLp);
 
         LayoutParams vpLp = (LayoutParams) voicePanel.getLayoutParams();
@@ -1026,6 +1042,9 @@ public final class CanvasWorkspaceView extends FrameLayout {
     private void showOverflowMenu(View anchor) {
         Context ctx = getContext();
         PopupMenu menu = new PopupMenu(ctx, anchor);
+        if (canvasView.canPasteSelection()) {
+            menu.getMenu().add(0, 13, 0, R.string.lasso_paste);
+        }
         menu.getMenu().add(0, 1, 0, R.string.menu_export_png);
         menu.getMenu().add(0, 2, 1, R.string.menu_export_pdf);
         menu.getMenu().add(0, 3, 2, R.string.menu_backup_notebook);
@@ -1070,6 +1089,9 @@ public final class CanvasWorkspaceView extends FrameLayout {
                 case 12:
                     host.onOpenGuide();
                     return true;
+                case 13:
+                    canvasView.pasteSelection();
+                    return true;
                 default: return false;
             }
         });
@@ -1084,14 +1106,16 @@ public final class CanvasWorkspaceView extends FrameLayout {
 
         RadioGroup scopeGroup = new RadioGroup(ctx);
         RadioButton rbAll = new RadioButton(ctx);
+        rbAll.setId(View.generateViewId());
         rbAll.setText(R.string.export_scope_all);
         rbAll.setTextColor(0xFFECEAE4);
-        rbAll.setChecked(true);
         RadioButton rbView = new RadioButton(ctx);
+        rbView.setId(View.generateViewId());
         rbView.setText(R.string.export_scope_view);
         rbView.setTextColor(0xFFECEAE4);
         scopeGroup.addView(rbAll);
         scopeGroup.addView(rbView);
+        scopeGroup.check(rbAll.getId());
         box.addView(scopeGroup);
 
         CheckBox cbTemplate = new CheckBox(ctx);
@@ -1111,8 +1135,9 @@ public final class CanvasWorkspaceView extends FrameLayout {
                 .setTitle(ctx.getString(R.string.export_dialog_title, isPdf ? "PDF" : "PNG"))
                 .setView(box)
                 .setNegativeButton(R.string.action_cancel, null)
-                .setPositiveButton(R.string.export_confirm, (d, w) -> host.onRequestExport(
-                        new CanvasExporter.Options(isPdf, rbView.isChecked(),
+                .setPositiveButton(isPdf ? R.string.export_confirm : R.string.export_save_gallery,
+                        (d, w) -> host.onRequestExport(
+                        new CanvasExporter.Options(isPdf, scopeGroup.getCheckedRadioButtonId() == rbView.getId(),
                                 cbTemplate.isChecked(), cbLight.isChecked())))
                 .show();
     }

@@ -395,6 +395,32 @@ public final class CommandHistory {
         }
     }
 
+    static final class InsertSelectionCommand implements Command {
+        private final List<Stroke> strokes;
+        private final List<FillRegion> fills;
+        private final List<TextBox> textBoxes;
+
+        InsertSelectionCommand(List<Stroke> strokes, List<FillRegion> fills, List<TextBox> textBoxes) {
+            this.strokes = List.copyOf(strokes);
+            this.fills = List.copyOf(fills);
+            this.textBoxes = List.copyOf(textBoxes);
+        }
+
+        @Override
+        public void apply(PageModel page) {
+            for (Stroke stroke : strokes) page.addStrokeRaw(stroke);
+            for (FillRegion fill : fills) page.addFillRaw(fill);
+            for (TextBox textBox : textBoxes) page.addTextBoxRaw(textBox);
+        }
+
+        @Override
+        public void revert(PageModel page) {
+            for (Stroke stroke : strokes) page.removeStrokeRaw(stroke);
+            for (FillRegion fill : fills) page.removeFillRaw(fill);
+            for (TextBox textBox : textBoxes) page.removeTextBoxRaw(textBox);
+        }
+    }
+
     private final Deque<Command> undoStack = new ArrayDeque<>();
     private final Deque<Command> redoStack = new ArrayDeque<>();
 

@@ -1,10 +1,14 @@
 package mx.lienzo.app.export;
 
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.pdf.PdfDocument;
 import android.net.Uri;
+import android.os.Environment;
+import android.provider.MediaStore;
 
 import mx.lienzo.app.render.StrokeCanvasRenderer;
 import mx.lienzo.app.render.TemplateRenderer;
@@ -18,7 +22,7 @@ import java.io.OutputStream;
 import java.util.List;
 
 /**
- * Exportador vectorial puro a PNG y PDF vía SAF (cero permisos de almacenamiento, cero FileProvider).
+ * Exportador de páginas a PNG en Galería y a PDF en un documento elegido por el usuario.
  * Impone cuotas duras: PNG <= 20 MP (lado máximo 8192 px) y PDF <= 14,400 × 14,400 pt
  * (límite PDF 1.7 / Apple PDFKit) para impedir OutOfMemoryError y archivos corruptos.
  */
@@ -53,6 +57,16 @@ public final class CanvasExporter {
         }
     }
 
+    public static final class GalleryExport {
+        public final Uri uri;
+        public final ExportOutcome outcome;
+
+        private GalleryExport(Uri uri, ExportOutcome outcome) {
+            this.uri = uri;
+            this.outcome = outcome;
+        }
+    }
+
     private CanvasExporter() {
     }
 
@@ -80,6 +94,37 @@ public final class CanvasExporter {
             Options options,
             Uri targetUri) throws IOException {
         return exportSnapshotToUri(context, snapshotPage(page), currentViewWorldRect, options, targetUri);
+    }
+
+    public static GalleryExport exportPngToGallery(Context context, PageModel snap,
+                                                   Rect2D viewRect, Options options, String fileName)
+            throws IOException {
+        ContentResolver resolver = context.getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
+        values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+        values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Lienzo");
+        values.put(MediaStore.Images.Media.IS_PENDING, 1);
+        Uri uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+        if (uri == null) {
+            throw new IOException("No se pudo crear la imagen en Galería.");
+        }
+        try {
+            ExportOutcome outcome = exportSnapshotToUri(context, snap, viewRect, options, uri);
+            values.clear();
+            values.put(MediaStore.Images.Media.IS_PENDING, 0);
+            if (resolver.update(uri, values, null, null) != 1) {
+                throw new IOException("No se pudo publicar la imagen en Galería.");
+            }
+            return new GalleryExport(uri, outcome);
+        } catch (IOException | RuntimeException | OutOfMemoryError failure) {
+            try {
+                resolver.delete(uri, null, null);
+            } catch (RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
     }
 
     /**
