@@ -1,0 +1,21 @@
+# Compilados y archivos temporales
+*.apk
+*.ap_
+*.dex
+*.class
+*.jar
+.build-tmp/
+build/
+out/
+
+# Llaves de firma (nunca subir al repositorio)
+*.jks
+*.keystore
+.lienzo-signing/
+
+# Sistema operativo / editores
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/

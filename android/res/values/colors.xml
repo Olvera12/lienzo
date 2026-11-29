@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lienzo_bg_charcoal">#171717</color>
+    <color name="lienzo_accent_terracotta">#C8553D</color>
+    <color name="lienzo_icon_bg">#1E1D1B</color>
+</resources>

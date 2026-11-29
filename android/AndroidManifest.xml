@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="mx.lienzo.app"
+    android:versionCode="120"
+    android:versionName="1.2.0">
+
+    <!-- minSdk 31 habilita compatibilidad nativa en Huawei MatePad Pro 12.x (HarmonyOS 4.x) y Lenovo Yoga Tab (Android 15). -->
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="35" />
+
+    <!-- Permiso únicamente de micrófono para dictado por voz (cero permiso INTERNET). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- Visibilidad de paquetes obligatoria en Android 11–15 para consultar SpeechRecognizer. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.Lienzo"
+        android:localeConfig="@xml/locales_config"
+        android:usesCleartextTraffic="false"
+        android:allowBackup="false"
+        android:hardwareAccelerated="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:enableOnBackInvokedCallback="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

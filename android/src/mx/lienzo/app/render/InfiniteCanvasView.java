@@ -1,0 +1,1838 @@
+package mx.lienzo.app.render;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.DisplayMetrics;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.MotionPredictor;
+import android.view.View;
+
+import mx.lienzo.app.R;
+import mx.lienzo.app.input.HardwareProfile;
+import mx.lienzo.app.input.StylusBridge;
+import mx.lienzo.app.ui.SaoRadialOverlay;
+import mx.lienzo.core.engine.CommandHistory;
+import mx.lienzo.core.engine.GestureArbiter;
+import mx.lienzo.core.engine.PrecisionEraseSession;
+import mx.lienzo.core.engine.SelectionTransform;
+import mx.lienzo.core.engine.WorldCamera;
+import mx.lienzo.core.geometry.ContourFillDetector;
+import mx.lienzo.core.geometry.EraserDynamics;
+import mx.lienzo.core.geometry.LassoSelector;
+import mx.lienzo.core.geometry.LiveStrokeBuffer;
+import mx.lienzo.core.geometry.PolygonGeometry;
+import mx.lienzo.core.geometry.SmartShapeRecognizer;
+import mx.lienzo.core.model.ColorToken;
+import mx.lienzo.core.model.Enums;
+import mx.lienzo.core.model.FillRegion;
+import mx.lienzo.core.model.PageModel;
+import mx.lienzo.core.model.Rect2D;
+import mx.lienzo.core.model.Stroke;
+import mx.lienzo.core.model.TextBox;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Vista nativa acelerada por hardware a 144 Hz para el lienzo infinito de LienzoApp (v1.1 completa).
+ *
+ * Capacidades integradas:
+ * - v1.0 / v1.1-A: Pluma M1b, Resaltador Z3, M3b Cero-Raya (con palma apoyada primero),
+ *   2 arcos deslizables continuos en SAO con auto-cambio de herramienta, Borrador de Precisión
+ *   por defecto + toggle Trazo completo + EraserDynamics por velocidad/presión.
+ * - v1.1-B: Lápiz texturizado Z4 (grano procedural anclado al mundo), Figuras automáticas
+ *   Smart Shapes (Draw-and-Hold 520 ms, OFF por defecto en Kanji, 1.er Undo recupera el trazo crudo),
+ *   y Relleno vectorial Z2 / tinte de fondo (Draw-and-Hold 2.0 s, ColorDrop desde SAO, o 2.0 s si Pen-Hold SAO está OFF).
+ * - v1.1-C: Herramienta Lazo con preview GPU 144 Hz (mover, escalar proporcional uniforme desde 4 esquinas,
+ *   eliminar atómico) y Cajas de texto Z5 (colocación, edición y anotación libre encima sin arrastrarlas).
+ */
+public final class InfiniteCanvasView extends View {
+
+    public interface CanvasListener {
+        void onHudStateChanged();
+        void onRequestAutosave();
+        void onToolSwitchedFeedback(Enums.ToolType newTool);
+        void onThemeSyncNeeded(Enums.ThemeId theme);
+        void onFeedbackMessage(int stringResId);
+        void onLassoSelectionChanged(boolean hasSelection, boolean singleTextBoxSelected);
+    }
+
+    private static final long AUTOSAVE_DEBOUNCE_MS = 1500L;
+    private static final int AUTOSAVE_COMMAND_BATCH = 15;
+
+    // Tiempos calibrados de gestos sin colisión (ver Matriz de Arbitraje en lienzoapp-v1.1.md).
+    private static final long PEN_HOLD_BUZZ_MS = 450L;
+    private static final long PEN_HOLD_OPEN_MS = 720L;
+    private static final float PEN_HOLD_SLOP_DP = 12.0f;
+    private static final long SHAPE_HOLD_MS = 520L;
+    private static final long FILL_WARN_MS = 1200L;
+    private static final long FILL_COMMIT_MS = 2000L;
+    private static final float PAUSE_SLOP_DP = 6.5f;
+    private static final long STYLUS_FOLLOW_MEMORY_MS = 5000L;
+    private static final long BOUNCE_CLEANUP_WINDOW_MS = 280L;
+
+    private final HardwareProfile profile;
+    private final StylusBridge stylusBridge;
+    private final CanvasListener canvasListener;
+    private final WorldCamera camera = new WorldCamera();
+    private final TemplateRenderer templateRenderer = new TemplateRenderer();
+    private final StrokeCanvasRenderer strokeRenderer = new StrokeCanvasRenderer();
+    private final LiveStrokeBuffer liveBuffer = new LiveStrokeBuffer();
+    private final PrecisionEraseSession eraseSession = new PrecisionEraseSession();
+    private final EraserDynamics eraserDynamics = new EraserDynamics();
+    private final SaoRadialOverlay saoOverlay;
+    private final GestureArbiter arbiter;
+    /** Encapsulado en Api34Predictor para evitar NoClassDefFoundError en API 31–33 (Huawei HarmonyOS 4.x). */
+    private final Api34Predictor motionPredictor;
+
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable autosaveRunnable;
+
+    // Estado de página y herramientas.
+    private PageModel page;
+    private Enums.ToolType activeTool = Enums.ToolType.PEN;
+    private Enums.ToolType lastWritingTool = Enums.ToolType.PEN;
+    private boolean precisionEraserMode = true;
+    private boolean smartShapesEnabled = false;
+    private ColorToken penColor = ColorToken.adaptivePrimary();
+    private ColorToken highlighterColor = ColorToken.literal(ColorToken.HL_GOLD);
+    private float penWidthPt;
+    private float pencilWidthPt;
+    private float highlighterWidthPt;
+    private float highlighterOpacity;
+    private float eraserRadiusPt;
+
+    // Estado de borrador (trazos + regiones de relleno tocadas en el mismo arrastre).
+    private boolean erasingNow = false;
+    private boolean erasingPrecisionNow = true;
+    private double lastEraseWorldX, lastEraseWorldY;
+    private float lastEraseScreenX, lastEraseScreenY;
+    private long lastEraseTimeMs = 0L;
+    private float eraserCursorScreenX, eraserCursorScreenY;
+    private final ArrayList<CommandHistory.IndexedFill> pendingErasedFills = new ArrayList<>();
+    private final Paint eraserPrecisionCursorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint eraserStrokeCursorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    // Cámara y predicción API 34 en doble precisión.
+    private WorldCamera.Snapshot prePanSnapshot;
+    private double predictedWorldX, predictedWorldY;
+    private boolean hasPredictedTip = false;
+    private int commandsSinceSave = 0;
+
+    // Márgenes seguros y métricas de pantalla.
+    private int safeLeft, safeTop, safeRight, safeBottom;
+    private float xdpi = 320f;
+    private final float density;
+
+    // Seguimiento de posición reciente de la pluma.
+    private float lastStylusScreenX = -1f;
+    private float lastStylusScreenY = -1f;
+    private long lastStylusSeenMs = 0L;
+
+    // Gesto SAO a una mano M3b Cero-Raya.
+    private boolean penHoldSaoEnabled = true;
+    private boolean penHoldArmed = false;
+    private boolean penHoldBuzzed = false;
+    private boolean consumeRestOfStylusPress = false;
+    private int penHoldPointerId = -1;
+    private float penHoldX, penHoldY;
+    private long penHoldDownMs = 0L;
+    private long penHoldBuzzStartMs = 0L;
+    private final Runnable penHoldBuzzRunnable;
+    private final Runnable penHoldOpenRunnable;
+
+    // Smart Shapes (Draw-and-Hold 520 ms) + Relleno 2.0 s (Draw-and-Hold cerrado o estacionario si Pen-Hold SAO=OFF).
+    private boolean shapeSnappedThisStroke = false;
+    private Stroke rawPreSnapStroke = null;
+    private final ArrayList<Stroke> snappedExtraStrokes = new ArrayList<>();
+    private float pauseAnchorScreenX, pauseAnchorScreenY;
+    private boolean fillRingVisible = false;
+    private boolean fillRingForStationary = false;
+    private float fillRingX, fillRingY;
+    private long fillRingStartMs = 0L;
+    private final Runnable shapeHoldRunnable;
+    private final Runnable drawFillWarnRunnable;
+    private final Runnable drawFillCommitRunnable;
+    private final Runnable stationaryFillWarnRunnable;
+    private final Runnable stationaryFillCommitRunnable;
+
+    // Registro de último micro-trazo para limpieza de rebotes al abrir SAO.
+    private UUID lastCommittedStrokeId = null;
+    private long lastCommittedStrokeMs = 0L;
+    private Rect2D lastCommittedStrokeBounds = null;
+
+    // Estado de la herramienta Lazo (v1.1-C — preview GPU 144 Hz sin reconstrucción).
+    private static final int LASSO_IDLE = 0;
+    private static final int LASSO_DRAWING = 1;
+    private static final int LASSO_MOVING = 2;
+    private static final int LASSO_SCALING = 3;
+
+    private int lassoInteraction = LASSO_IDLE;
+    private LassoSelector.Selection activeSelection = null;
+    private double[] lassoPtsX = new double[256];
+    private double[] lassoPtsY = new double[256];
+    private int lassoPtsCount = 0;
+    private final Path lassoLoopPath = new Path();
+    private double lassoDragStartWorldX, lassoDragStartWorldY;
+    private double lassoPreviewAnchorX, lassoPreviewAnchorY;
+    private double lassoPreviewCorner0X, lassoPreviewCorner0Y;
+    private double lassoPreviewScale = 1.0;
+    private double lassoPreviewTx = 0.0, lassoPreviewTy = 0.0;
+
+    // Pinceles de superposiciones Z6 (anillos de carga y Lazo).
+    private final Paint holdRingBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint holdRingArcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint fillRingArcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint lassoLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint lassoBoxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint lassoHandleFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF holdRingRect = new RectF();
+    private final RectF selectionScreenRect = new RectF();
+
+    public InfiniteCanvasView(Context context, HardwareProfile profile,
+                              StylusBridge stylusBridge, CanvasListener listener) {
+        super(context);
+        this.profile = profile;
+        this.stylusBridge = stylusBridge;
+        this.canvasListener = listener;
+
+        DisplayMetrics dm = context.getResources().getDisplayMetrics();
+        this.density = dm.density;
+        this.xdpi = dm.xdpi > 72f ? dm.xdpi : (dm.density * 160f);
+        camera.setDisplayDensityDpi(xdpi);
+
+        this.penWidthPt = profile.getPenWidthPt();
+        this.pencilWidthPt = profile.getPencilWidthPt();
+        this.highlighterWidthPt = profile.getHighlighterWidthPt();
+        this.highlighterOpacity = profile.getHighlighterOpacity();
+        this.eraserRadiusPt = profile.getEraserRadiusPt();
+        this.precisionEraserMode = profile.isPrecisionEraserMode();
+        this.penHoldSaoEnabled = profile.isPenHoldSaoEnabled();
+
+        if (Build.VERSION.SDK_INT >= 34) {
+            setAutoHandwritingEnabled(false);
+        }
+        if (Build.VERSION.SDK_INT >= 35) {
+            setRequestedFrameRate(REQUESTED_FRAME_RATE_CATEGORY_HIGH);
+        }
+
+        this.motionPredictor = (Build.VERSION.SDK_INT >= 34) ? new Api34Predictor(context) : null;
+
+        eraserPrecisionCursorPaint.setStyle(Paint.Style.STROKE);
+        eraserPrecisionCursorPaint.setStrokeWidth(1.8f * density);
+        eraserPrecisionCursorPaint.setColor(0xE0E06B50);
+
+        eraserStrokeCursorPaint.setStyle(Paint.Style.STROKE);
+        eraserStrokeCursorPaint.setStrokeWidth(1.8f * density);
+        eraserStrokeCursorPaint.setColor(0xE0F2A65A);
+        eraserStrokeCursorPaint.setPathEffect(new DashPathEffect(new float[] { 6f * density, 4f * density }, 0f));
+
+        holdRingBgPaint.setStyle(Paint.Style.STROKE);
+        holdRingBgPaint.setStrokeWidth(2.4f * density);
+        holdRingBgPaint.setColor(0x66ECEAE4);
+
+        holdRingArcPaint.setStyle(Paint.Style.STROKE);
+        holdRingArcPaint.setStrokeCap(Paint.Cap.ROUND);
+        holdRingArcPaint.setStrokeWidth(3.2f * density);
+        holdRingArcPaint.setColor(ColorToken.ACCENT_TERRACOTTA);
+
+        fillRingArcPaint.setStyle(Paint.Style.STROKE);
+        fillRingArcPaint.setStrokeCap(Paint.Cap.ROUND);
+        fillRingArcPaint.setStrokeWidth(3.6f * density);
+        fillRingArcPaint.setColor(0xFFE8A44A);
+
+        lassoLinePaint.setStyle(Paint.Style.STROKE);
+        lassoLinePaint.setStrokeWidth(2.0f * density);
+        lassoLinePaint.setColor(0xFFE06B50);
+        lassoLinePaint.setPathEffect(new DashPathEffect(new float[] { 7f * density, 5f * density }, 0f));
+
+        lassoBoxPaint.setStyle(Paint.Style.STROKE);
+        lassoBoxPaint.setStrokeWidth(1.6f * density);
+        lassoBoxPaint.setColor(0xFFE06B50);
+        lassoBoxPaint.setPathEffect(new DashPathEffect(new float[] { 6f * density, 4f * density }, 0f));
+
+        lassoHandleFillPaint.setStyle(Paint.Style.FILL);
+        lassoHandleFillPaint.setColor(0xFFF5EFE3);
+
+        this.saoOverlay = new SaoRadialOverlay(density, new SaoRadialOverlay.Callback() {
+            @Override
+            public void onSelectTool(Enums.ToolType tool) {
+                setActiveTool(tool, false);
+                syncSaoOverlay();
+                invalidate();
+            }
+
+            @Override
+            public void onSelectColor(ColorToken token) {
+                if (activeTool == Enums.ToolType.HIGHLIGHTER) {
+                    highlighterColor = token;
+                } else {
+                    penColor = token;
+                    if (!activeTool.isWritingTool()) {
+                        activeTool = (lastWritingTool != null && lastWritingTool.isWritingTool())
+                                ? lastWritingTool : Enums.ToolType.PEN;
+                    }
+                }
+                profile.recordRecentColor(token);
+                syncSaoOverlay();
+                notifyHud();
+                invalidate();
+            }
+
+            @Override
+            public void onPreviewWritingWidth(float widthPt) {
+                if (!activeTool.isWritingTool()) {
+                    clearSelection();
+                    activeTool = (lastWritingTool != null && lastWritingTool.isWritingTool())
+                            ? lastWritingTool : Enums.ToolType.PEN;
+                    saoOverlay.setActiveToolLive(activeTool);
+                }
+                if (activeTool == Enums.ToolType.HIGHLIGHTER) {
+                    highlighterWidthPt = widthPt;
+                } else if (activeTool == Enums.ToolType.PENCIL) {
+                    pencilWidthPt = widthPt;
+                } else {
+                    penWidthPt = widthPt;
+                }
+                invalidate();
+            }
+
+            @Override
+            public void onCommitWritingWidth(float widthPt) {
+                if (!activeTool.isWritingTool()) {
+                    clearSelection();
+                    activeTool = (lastWritingTool != null && lastWritingTool.isWritingTool())
+                            ? lastWritingTool : Enums.ToolType.PEN;
+                }
+                if (activeTool == Enums.ToolType.HIGHLIGHTER) {
+                    highlighterWidthPt = widthPt;
+                    profile.setHighlighterWidthPt(widthPt);
+                } else if (activeTool == Enums.ToolType.PENCIL) {
+                    pencilWidthPt = widthPt;
+                    profile.setPencilWidthPt(widthPt);
+                } else {
+                    penWidthPt = widthPt;
+                    profile.setPenWidthPt(widthPt);
+                }
+                syncSaoOverlay();
+                notifyHud();
+                invalidate();
+            }
+
+            @Override
+            public void onPreviewEraserRadius(float radiusPt) {
+                if (!activeTool.isEraserTool()) {
+                    clearSelection();
+                    if (activeTool.isWritingTool()) {
+                        lastWritingTool = activeTool;
+                    }
+                    activeTool = precisionEraserMode ? Enums.ToolType.PRECISION_ERASER : Enums.ToolType.STROKE_ERASER;
+                    saoOverlay.setActiveToolLive(activeTool);
+                }
+                eraserRadiusPt = radiusPt;
+                invalidate();
+            }
+
+            @Override
+            public void onCommitEraserRadius(float radiusPt) {
+                if (!activeTool.isEraserTool()) {
+                    clearSelection();
+                    if (activeTool.isWritingTool()) {
+                        lastWritingTool = activeTool;
+                    }
+                    activeTool = precisionEraserMode ? Enums.ToolType.PRECISION_ERASER : Enums.ToolType.STROKE_ERASER;
+                }
+                eraserRadiusPt = radiusPt;
+                profile.setEraserRadiusPt(radiusPt);
+                syncSaoOverlay();
+                notifyHud();
+                invalidate();
+            }
+
+            @Override
+            public void onSelectOpacity(float opacity) {
+                highlighterOpacity = opacity;
+                profile.setHighlighterOpacity(opacity);
+                syncSaoOverlay();
+                invalidate();
+            }
+
+            @Override
+            public void onSetEraserPrecisionMode(boolean precisionMode) {
+                setPrecisionEraserMode(precisionMode, true);
+            }
+
+            @Override
+            public void onColorDropFill(ColorToken token, float dropScreenX, float dropScreenY) {
+                executeFillAtScreenPoint(token, dropScreenX, dropScreenY);
+            }
+
+            @Override
+            public void onRequestClose() {
+                arbiter.closeSaoExternally();
+                invalidate();
+            }
+        });
+        saoOverlay.setLabels(
+                context.getString(R.string.sao_color),
+                context.getString(R.string.tool_pen),
+                context.getString(R.string.tool_pencil),
+                context.getString(R.string.tool_highlighter),
+                context.getString(R.string.tool_eraser),
+                context.getString(R.string.tool_lasso),
+                context.getString(R.string.sao_eraser_precision_short),
+                context.getString(R.string.sao_eraser_stroke_short));
+
+        this.arbiter = new GestureArbiter(new GestureArbiter.Listener() {
+            @Override
+            public boolean isPointInsideSao(float x, float y) {
+                return saoOverlay.isPointInside(x, y);
+            }
+
+            @Override
+            public void onOpenSao(float cx, float cy) {
+                syncSaoOverlay();
+                saoOverlay.open(cx, cy, getWidth(), getHeight(), safeLeft, safeTop, safeRight, safeBottom);
+                invalidate();
+            }
+
+            @Override
+            public void onCloseSao() {
+                saoOverlay.close();
+                invalidate();
+            }
+
+            @Override
+            public void onStrokeBegin(float x, float y, float pressure, long timeMs, boolean forceEraserTip) {
+                if (page == null) return;
+                cancelShapeAndFillTimers();
+                shapeSnappedThisStroke = false;
+                rawPreSnapStroke = null;
+                snappedExtraStrokes.clear();
+
+                double wx = camera.screenToWorldX(x);
+                double wy = camera.screenToWorldY(y);
+                if (forceEraserTip || activeTool.isEraserTool()) {
+                    erasingNow = true;
+                    erasingPrecisionNow = forceEraserTip
+                            ? precisionEraserMode
+                            : (activeTool == Enums.ToolType.PRECISION_ERASER);
+                    eraserDynamics.reset();
+                    eraseSession.begin(page);
+                    pendingErasedFills.clear();
+                    lastEraseWorldX = wx;
+                    lastEraseWorldY = wy;
+                    lastEraseScreenX = x;
+                    lastEraseScreenY = y;
+                    lastEraseTimeMs = timeMs;
+                    eraserCursorScreenX = x;
+                    eraserCursorScreenY = y;
+                    applyEraseSegment(wx, wy, wx, wy, x, y, pressure, timeMs);
+                } else if (activeTool.isWritingTool()) {
+                    erasingNow = false;
+                    ColorToken col = (activeTool == Enums.ToolType.HIGHLIGHTER) ? highlighterColor : penColor;
+                    float width = getWritingWidthForTool(activeTool);
+                    float op = (activeTool == Enums.ToolType.HIGHLIGHTER) ? highlighterOpacity
+                            : (activeTool == Enums.ToolType.PENCIL ? 0.90f : 1.0f);
+                    liveBuffer.begin(activeTool, col, width, op, wx, wy, pressure, timeMs);
+                    pauseAnchorScreenX = x;
+                    pauseAnchorScreenY = y;
+                }
+                hasPredictedTip = false;
+                invalidate();
+            }
+
+            @Override
+            public void onStrokeMove(float x, float y, float pressure, long timeMs) {
+                if (page == null) return;
+                double wx = camera.screenToWorldX(x);
+                double wy = camera.screenToWorldY(y);
+                if (erasingNow) {
+                    eraserCursorScreenX = x;
+                    eraserCursorScreenY = y;
+                    applyEraseSegment(lastEraseWorldX, lastEraseWorldY, wx, wy, x, y, pressure, timeMs);
+                } else if (liveBuffer.isActive()) {
+                    if (!shapeSnappedThisStroke) {
+                        liveBuffer.appendSample(wx, wy, pressure, timeMs);
+                    }
+                    // Reiniciar temporizador de pausa (Smart Shapes 520 ms / Relleno cerrado 2.0 s) si la punta se mueve.
+                    if (Math.hypot(x - pauseAnchorScreenX, y - pauseAnchorScreenY) > PAUSE_SLOP_DP * density) {
+                        pauseAnchorScreenX = x;
+                        pauseAnchorScreenY = y;
+                        if (shapeSnappedThisStroke) {
+                            // Si el usuario vuelve a arrastrar tras un snap, solo cancelar el anillo de relleno.
+                            cancelFillOnlyTimers();
+                        } else {
+                            scheduleDrawPauseTimers(x, y);
+                        }
+                    }
+                }
+                invalidate();
+            }
+
+            @Override
+            public void onStrokeEnd() {
+                hasPredictedTip = false;
+                cancelShapeAndFillTimers();
+                if (page == null) return;
+
+                if (erasingNow) {
+                    erasingNow = false;
+                    eraserDynamics.reset();
+                    CommandHistory.ReplaceStrokesBatchCommand cmd = eraseSession.finishAndBuildCommand(page);
+                    if (cmd != null) {
+                        page.history.pushApplied(cmd);
+                        scheduleAutosave(true);
+                        notifyHud();
+                    }
+                    if (!pendingErasedFills.isEmpty()) {
+                        page.history.pushApplied(new CommandHistory.DeleteSelectionCommand(
+                                Collections.emptyList(), pendingErasedFills, Collections.emptyList()));
+                        pendingErasedFills.clear();
+                        scheduleAutosave(true);
+                        notifyHud();
+                    }
+                } else if (liveBuffer.isActive()) {
+                    Stroke finished = liveBuffer.sealToStroke();
+                    if (finished != null) {
+                        if (shapeSnappedThisStroke && rawPreSnapStroke != null) {
+                            // Paso 1: añadir trazo crudo; Paso 2: reemplazar por figura -> 1.er Undo recupera el trazo crudo.
+                            int rawIdx = page.strokeCount();
+                            page.history.execute(page, new CommandHistory.AddStrokeCommand(rawPreSnapStroke));
+                            List<CommandHistory.IndexedStroke> replacements = new ArrayList<>();
+                            replacements.add(new CommandHistory.IndexedStroke(rawIdx, finished));
+                            for (int i = 0; i < snappedExtraStrokes.size(); i++) {
+                                replacements.add(new CommandHistory.IndexedStroke(rawIdx + 1 + i, snappedExtraStrokes.get(i)));
+                            }
+                            page.history.execute(page, new CommandHistory.ReplaceStrokesBatchCommand(
+                                    Collections.singletonList(new CommandHistory.IndexedStroke(rawIdx, rawPreSnapStroke)),
+                                    replacements));
+                        } else {
+                            page.history.execute(page, new CommandHistory.AddStrokeCommand(finished));
+                            lastCommittedStrokeId = finished.id;
+                            lastCommittedStrokeMs = SystemClock.uptimeMillis();
+                            lastCommittedStrokeBounds = finished.worldBounds;
+                        }
+                        scheduleAutosave(true);
+                        notifyHud();
+                    }
+                }
+                shapeSnappedThisStroke = false;
+                rawPreSnapStroke = null;
+                snappedExtraStrokes.clear();
+                invalidate();
+            }
+
+            @Override
+            public void onStrokeCancel() {
+                cancelShapeAndFillTimers();
+                abortProvisionalInk();
+                invalidate();
+            }
+
+            @Override
+            public void onPanZoomBegin() {
+                prePanSnapshot = camera.snapshot();
+            }
+
+            @Override
+            public void onPanZoomDelta(float dx, float dy, float scaleFactor, float focusX, float focusY) {
+                camera.panByScreenDelta(dx, dy);
+                if (Math.abs(scaleFactor - 1.0f) > 0.0005f) {
+                    camera.zoomAroundScreenPoint(scaleFactor, focusX, focusY);
+                }
+                syncCameraToPage();
+                notifyHud();
+                invalidate();
+            }
+
+            @Override
+            public void onPanZoomRollback() {
+                if (prePanSnapshot != null) {
+                    camera.restore(prePanSnapshot);
+                    syncCameraToPage();
+                    notifyHud();
+                    invalidate();
+                }
+            }
+
+            @Override
+            public void onPalmRejected(String reason) {
+                stylusBridge.logPalmDiagnostic(reason);
+            }
+        });
+
+        arbiter.setDensity(density);
+        arbiter.setFingerLockEnabled(profile.isFingerLockEnabled());
+        arbiter.setTwoFingerSaoEnabled(profile.isTwoFingerSaoEnabled());
+
+        this.autosaveRunnable = () -> {
+            commandsSinceSave = 0;
+            if (canvasListener != null) {
+                canvasListener.onRequestAutosave();
+            }
+        };
+
+        this.penHoldOpenRunnable = () -> {
+            if (!penHoldArmed) return;
+            penHoldArmed = false;
+            penHoldBuzzed = false;
+            consumeRestOfStylusPress = true;
+            cancelShapeAndFillTimers();
+            arbiter.cancelAndOpenSaoExternally(penHoldX, penHoldY);
+            removeImmediateBounceStrokeIfPresent();
+            performHapticFeedback(HapticFeedbackConstants.CONFIRM,
+                    HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+            invalidate();
+        };
+
+        this.penHoldBuzzRunnable = () -> {
+            if (!penHoldArmed) return;
+            penHoldBuzzed = true;
+            penHoldBuzzStartMs = SystemClock.uptimeMillis();
+            cancelShapeAndFillTimers();
+            abortProvisionalInk();
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
+                    HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+            uiHandler.postDelayed(penHoldOpenRunnable, PEN_HOLD_OPEN_MS - PEN_HOLD_BUZZ_MS);
+            postInvalidateOnAnimation();
+        };
+
+        // Smart Shapes (Draw-and-Hold 520 ms al final de un trazo >= 24 pt).
+        this.shapeHoldRunnable = () -> {
+            if (!smartShapesEnabled || shapeSnappedThisStroke || !liveBuffer.isActive()) return;
+            if (liveBuffer.computeArcLength() < 24.0) return;
+            Stroke rawSnap = liveBuffer.peekSnapshotStroke();
+            SmartShapeRecognizer.Result rec = SmartShapeRecognizer.recognize(rawSnap);
+            if (rec.recognized()) {
+                rawPreSnapStroke = rawSnap;
+                snappedExtraStrokes.clear();
+                liveBuffer.replaceWithStrokeGeometry(rec.strokes.get(0));
+                for (int i = 1; i < rec.strokes.size(); i++) {
+                    snappedExtraStrokes.add(rec.strokes.get(i));
+                }
+                shapeSnappedThisStroke = true;
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK,
+                        HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                notifyMessage(R.string.notice_shape_snapped);
+                invalidate();
+            }
+        };
+
+        // Relleno 2.0 s tras cerrar una figura en Draw-and-Hold (anillo aviso 1200 ms -> commit 2000 ms).
+        this.drawFillCommitRunnable = () -> {
+            fillRingVisible = false;
+            if (page == null || !liveBuffer.isActive()) return;
+            Stroke peek = liveBuffer.peekSnapshotStroke();
+            ColorToken fillCol = (activeTool == Enums.ToolType.HIGHLIGHTER) ? highlighterColor : penColor;
+            FillRegion fill = ContourFillDetector.buildFillFromClosedStroke(peek, fillCol, 0.28f);
+            if (fill != null) {
+                page.history.execute(page, new CommandHistory.AddFillCommand(fill));
+                performHapticFeedback(HapticFeedbackConstants.CONFIRM,
+                        HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                notifyMessage(R.string.notice_fill_applied);
+                scheduleAutosave(true);
+                notifyHud();
+                invalidate();
+            }
+        };
+
+        this.drawFillWarnRunnable = () -> {
+            if (!liveBuffer.isActive() || liveBuffer.computeArcLength() < 24.0) return;
+            Stroke peek = liveBuffer.peekSnapshotStroke();
+            ColorToken fillCol = (activeTool == Enums.ToolType.HIGHLIGHTER) ? highlighterColor : penColor;
+            if (ContourFillDetector.buildFillFromClosedStroke(peek, fillCol, 0.28f) == null) {
+                return;
+            }
+            fillRingVisible = true;
+            fillRingForStationary = false;
+            fillRingX = pauseAnchorScreenX;
+            fillRingY = pauseAnchorScreenY;
+            fillRingStartMs = SystemClock.uptimeMillis();
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK,
+                    HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+            uiHandler.postDelayed(drawFillCommitRunnable, FILL_COMMIT_MS - FILL_WARN_MS);
+            postInvalidateOnAnimation();
+        };
+
+        // Relleno estacionario 2.0 s (solo cuando Pen-Hold SAO está desactivado en ⋯ -> cero colisión).
+        this.stationaryFillCommitRunnable = () -> {
+            fillRingVisible = false;
+            if (!penHoldArmed || penHoldSaoEnabled) return;
+            penHoldArmed = false;
+            consumeRestOfStylusPress = true;
+            ColorToken fillCol = (activeTool == Enums.ToolType.HIGHLIGHTER) ? highlighterColor : penColor;
+            executeFillAtScreenPoint(fillCol, penHoldX, penHoldY);
+        };
+
+        this.stationaryFillWarnRunnable = () -> {
+            if (!penHoldArmed || penHoldSaoEnabled) return;
+            abortProvisionalInk();
+            fillRingVisible = true;
+            fillRingForStationary = true;
+            fillRingX = penHoldX;
+            fillRingY = penHoldY;
+            fillRingStartMs = SystemClock.uptimeMillis();
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK,
+                    HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+            uiHandler.postDelayed(stationaryFillCommitRunnable, FILL_COMMIT_MS - FILL_WARN_MS);
+            postInvalidateOnAnimation();
+        };
+    }
+
+    public void bindPage(PageModel newPage) {
+        uiHandler.removeCallbacks(autosaveRunnable);
+        cancelPenHoldTimers();
+        cancelShapeAndFillTimers();
+        clearSelection();
+        consumeRestOfStylusPress = false;
+        penHoldPointerId = -1;
+        liveBuffer.cancel();
+        eraseSession.clear();
+        eraserDynamics.reset();
+        pendingErasedFills.clear();
+        erasingNow = false;
+        lastCommittedStrokeId = null;
+        lastCommittedStrokeBounds = null;
+        saoOverlay.close();
+        arbiter.closeSaoExternally();
+
+        this.page = newPage;
+        if (newPage != null) {
+            camera.setState(newPage.camX, newPage.camY, newPage.zoom);
+            // Smart Shapes apagado por defecto en cuadrícula de Kanji; preferido en otras plantillas.
+            this.smartShapesEnabled = (newPage.template != Enums.TemplateType.KANJI_GRID)
+                    && profile.isSmartShapesPreferred();
+        } else {
+            camera.resetHome();
+            this.smartShapesEnabled = false;
+        }
+        syncSaoOverlay();
+        notifyHud();
+        invalidate();
+    }
+
+    public PageModel getPage() {
+        return page;
+    }
+
+    public WorldCamera getCamera() {
+        return camera;
+    }
+
+    public Rect2D getCurrentViewWorldRect() {
+        return camera.getVisibleWorldRect(Math.max(1, getWidth()), Math.max(1, getHeight()));
+    }
+
+    public void setSafeInsets(int left, int top, int right, int bottom) {
+        this.safeLeft = left;
+        this.safeTop = top;
+        this.safeRight = right;
+        this.safeBottom = bottom;
+    }
+
+    public Enums.ToolType getActiveTool() {
+        return activeTool;
+    }
+
+    public boolean isSmartShapesEnabled() {
+        return smartShapesEnabled;
+    }
+
+    public void setSmartShapesEnabled(boolean enabled) {
+        this.smartShapesEnabled = enabled;
+        if (page != null && page.template != Enums.TemplateType.KANJI_GRID) {
+            profile.setSmartShapesPreferred(enabled);
+        }
+        notifyHud();
+    }
+
+    public boolean isPrecisionEraserMode() {
+        return precisionEraserMode;
+    }
+
+    public void setPrecisionEraserMode(boolean precisionMode, boolean announce) {
+        this.precisionEraserMode = precisionMode;
+        profile.setPrecisionEraserMode(precisionMode);
+        if (activeTool.isEraserTool()) {
+            activeTool = precisionMode ? Enums.ToolType.PRECISION_ERASER : Enums.ToolType.STROKE_ERASER;
+            if (announce && canvasListener != null) {
+                canvasListener.onToolSwitchedFeedback(activeTool);
+            }
+        }
+        syncSaoOverlay();
+        notifyHud();
+        invalidate();
+    }
+
+    public ColorToken getActiveColor() {
+        return activeTool == Enums.ToolType.HIGHLIGHTER ? highlighterColor : penColor;
+    }
+
+    public float getActiveSizePt() {
+        if (activeTool.isWritingTool()) return getWritingWidthForTool(activeTool);
+        return eraserRadiusPt;
+    }
+
+    private float getWritingWidthForTool(Enums.ToolType t) {
+        if (t == Enums.ToolType.HIGHLIGHTER) return highlighterWidthPt;
+        if (t == Enums.ToolType.PENCIL) return pencilWidthPt;
+        return penWidthPt;
+    }
+
+    public void setActiveTool(Enums.ToolType tool, boolean announce) {
+        if (tool == null) return;
+        if (tool != Enums.ToolType.LASSO) {
+            clearSelection();
+        }
+        if (tool.isWritingTool()) {
+            lastWritingTool = tool;
+        } else if (tool == Enums.ToolType.PRECISION_ERASER) {
+            precisionEraserMode = true;
+            profile.setPrecisionEraserMode(true);
+        } else if (tool == Enums.ToolType.STROKE_ERASER) {
+            precisionEraserMode = false;
+            profile.setPrecisionEraserMode(false);
+        }
+        activeTool = tool;
+        syncSaoOverlay();
+        notifyHud();
+        if (announce && canvasListener != null) {
+            canvasListener.onToolSwitchedFeedback(tool);
+        }
+        invalidate();
+    }
+
+    public void toggleEraserIntent() {
+        clearSelection();
+        if (liveBuffer.isActive() && page != null) {
+            Stroke finished = liveBuffer.sealToStroke();
+            if (finished != null) {
+                page.history.execute(page, new CommandHistory.AddStrokeCommand(finished));
+                scheduleAutosave(true);
+            }
+        }
+        if (activeTool.isEraserTool()) {
+            setActiveTool(lastWritingTool != null ? lastWritingTool : Enums.ToolType.PEN, true);
+        } else {
+            if (activeTool.isWritingTool()) {
+                lastWritingTool = activeTool;
+            }
+            setActiveTool(precisionEraserMode ? Enums.ToolType.PRECISION_ERASER : Enums.ToolType.STROKE_ERASER, true);
+        }
+    }
+
+    public void openSaoFollowingStylusOrAt(float fallbackX, float fallbackY) {
+        if (saoOverlay.isVisible()) {
+            arbiter.closeSaoExternally();
+            invalidate();
+            return;
+        }
+        long ageMs = SystemClock.uptimeMillis() - lastStylusSeenMs;
+        if (lastStylusScreenX >= 0f && ageMs <= STYLUS_FOLLOW_MEMORY_MS) {
+            arbiter.openSaoExternally(lastStylusScreenX, lastStylusScreenY);
+        } else {
+            arbiter.openSaoExternally(fallbackX, fallbackY);
+        }
+        invalidate();
+    }
+
+    public boolean isPenHoldSaoEnabled() {
+        return penHoldSaoEnabled;
+    }
+
+    public void setPenHoldSaoEnabled(boolean enabled) {
+        this.penHoldSaoEnabled = enabled;
+        profile.setPenHoldSaoEnabled(enabled);
+        if (!enabled) {
+            cancelPenHoldTimers();
+        }
+    }
+
+    public boolean closeSaoIfOpen() {
+        if (saoOverlay.isVisible()) {
+            arbiter.closeSaoExternally();
+            invalidate();
+            return true;
+        }
+        return false;
+    }
+
+    public boolean isFingerLockEnabled() {
+        return arbiter.isFingerLockEnabled();
+    }
+
+    public void setFingerLockEnabled(boolean enabled) {
+        arbiter.setFingerLockEnabled(enabled);
+        profile.setFingerLockEnabled(enabled);
+        notifyHud();
+    }
+
+    public boolean isTwoFingerSaoEnabled() {
+        return arbiter.isTwoFingerSaoEnabled();
+    }
+
+    public void setTwoFingerSaoEnabled(boolean enabled) {
+        arbiter.setTwoFingerSaoEnabled(enabled);
+        profile.setTwoFingerSaoEnabled(enabled);
+    }
+
+    // ---- Acciones de Relleno, Lazo y Cajas de Texto ----
+
+    private void executeFillAtScreenPoint(ColorToken token, float screenX, float screenY) {
+        if (page == null || token == null) return;
+        double wx = camera.screenToWorldX(screenX);
+        double wy = camera.screenToWorldY(screenY);
+        Rect2D vis = camera.getVisibleWorldRect(Math.max(1, getWidth()), Math.max(1, getHeight()));
+        double searchR = Math.hypot(vis.width(), vis.height()) * 0.65;
+
+        ContourFillDetector.Result res = ContourFillDetector.detectAtPoint(
+                page.getStrokes(), wx, wy, searchR, token, 0.28f);
+        if (res.kind == ContourFillDetector.Kind.CLOSED_POLYGON && res.fillRegion != null) {
+            page.history.execute(page, new CommandHistory.AddFillCommand(res.fillRegion));
+            performHapticFeedback(HapticFeedbackConstants.CONFIRM,
+                    HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+            notifyMessage(R.string.notice_fill_applied);
+        } else {
+            int tintArgb = token.resolveArgb(page.theme, false);
+            page.history.execute(page, new CommandHistory.UpdatePageBackgroundTintCommand(
+                    page.backgroundTintArgb, tintArgb));
+            performHapticFeedback(HapticFeedbackConstants.CONFIRM,
+                    HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+            notifyMessage(R.string.notice_bg_tinted);
+        }
+        scheduleAutosave(true);
+        notifyHud();
+        invalidate();
+    }
+
+    public void clearBackgroundTint() {
+        if (page == null || page.backgroundTintArgb == 0) return;
+        page.history.execute(page, new CommandHistory.UpdatePageBackgroundTintCommand(page.backgroundTintArgb, 0));
+        notifyMessage(R.string.notice_fill_cleared);
+        scheduleAutosave(true);
+        notifyHud();
+        invalidate();
+    }
+
+    public void clearSelection() {
+        boolean had = (activeSelection != null);
+        activeSelection = null;
+        lassoInteraction = LASSO_IDLE;
+        lassoPtsCount = 0;
+        resetLassoPreview();
+        if (had) {
+            if (canvasListener != null) {
+                canvasListener.onLassoSelectionChanged(false, false);
+            }
+            invalidate();
+        }
+    }
+
+    public boolean hasActiveSelection() {
+        return activeSelection != null && !activeSelection.isEmpty();
+    }
+
+    /** Devuelve la caja de texto si la selección Lazo actual contiene exactamente 1 TextBox. */
+    public TextBox getSingleSelectedTextBox() {
+        if (page == null || activeSelection == null || activeSelection.textBoxIds.size() != 1) {
+            return null;
+        }
+        UUID target = activeSelection.textBoxIds.iterator().next();
+        for (int i = 0, n = page.textBoxCount(); i < n; i++) {
+            TextBox tb = page.getTextBoxAt(i);
+            if (tb.id.equals(target)) return tb;
+        }
+        return null;
+    }
+
+    public void deleteActiveSelection() {
+        if (page == null || activeSelection == null || activeSelection.isEmpty()) return;
+        List<CommandHistory.IndexedStroke> sDel = new ArrayList<>();
+        for (int i = 0, n = page.strokeCount(); i < n; i++) {
+            Stroke s = page.getStrokeAt(i);
+            if (activeSelection.strokeIds.contains(s.id)) sDel.add(new CommandHistory.IndexedStroke(i, s));
+        }
+        List<CommandHistory.IndexedFill> fDel = new ArrayList<>();
+        for (int i = 0, n = page.fillCount(); i < n; i++) {
+            FillRegion f = page.getFillAt(i);
+            if (activeSelection.fillIds.contains(f.id)) fDel.add(new CommandHistory.IndexedFill(i, f));
+        }
+        List<CommandHistory.IndexedTextBox> tDel = new ArrayList<>();
+        for (int i = 0, n = page.textBoxCount(); i < n; i++) {
+            TextBox tb = page.getTextBoxAt(i);
+            if (activeSelection.textBoxIds.contains(tb.id)) tDel.add(new CommandHistory.IndexedTextBox(i, tb));
+        }
+        if (!sDel.isEmpty() || !fDel.isEmpty() || !tDel.isEmpty()) {
+            page.history.execute(page, new CommandHistory.DeleteSelectionCommand(sDel, fDel, tDel));
+            scheduleAutosave(true);
+            notifyHud();
+        }
+        clearSelection();
+        invalidate();
+    }
+
+    /** Coloca una nueva caja de texto (dictada o escrita) en la posición reciente del lápiz o centro de vista. */
+    public void placeNewTextBox(String text, float fontSizePt, boolean fromVoice) {
+        if (page == null || text == null || text.trim().isEmpty()) return;
+        float sx = (lastStylusScreenX >= 0f && (SystemClock.uptimeMillis() - lastStylusSeenMs) <= 15000L)
+                ? lastStylusScreenX : (getWidth() * 0.35f);
+        float sy = (lastStylusScreenY >= 0f && (SystemClock.uptimeMillis() - lastStylusSeenMs) <= 15000L)
+                ? lastStylusScreenY : (getHeight() * 0.35f);
+        double wx = camera.screenToWorldX(sx);
+        double wy = camera.screenToWorldY(sy);
+
+        float maxW = 280f;
+        int flags = fromVoice ? TextBox.FLAG_FROM_VOICE : 0;
+        float h = StrokeCanvasRenderer.measureTextBoxHeightPt(text.trim(), maxW, fontSizePt, flags);
+        TextBox box = new TextBox(UUID.randomUUID(), wx, wy, maxW, h, fontSizePt,
+                penColor, 1.0f, flags, text.trim(), System.currentTimeMillis());
+        page.history.execute(page, new CommandHistory.AddTextBoxCommand(box));
+        scheduleAutosave(true);
+        notifyHud();
+        invalidate();
+    }
+
+    public void updateExistingTextBox(TextBox original, String newText, float newFontSizePt) {
+        if (page == null || original == null) return;
+        String clean = (newText != null) ? newText.trim() : "";
+        if (clean.isEmpty()) {
+            deleteExistingTextBox(original);
+            return;
+        }
+        for (int i = 0, n = page.textBoxCount(); i < n; i++) {
+            if (page.getTextBoxAt(i).id.equals(original.id)) {
+                float h = StrokeCanvasRenderer.measureTextBoxHeightPt(clean, original.maxWidthPt, newFontSizePt, original.flags);
+                TextBox updated = original.withContent(clean, h, newFontSizePt, original.color, original.flags);
+                page.history.execute(page, new CommandHistory.UpdateTextBoxCommand(i, original, updated));
+                clearSelection();
+                scheduleAutosave(true);
+                notifyHud();
+                invalidate();
+                return;
+            }
+        }
+    }
+
+    public void deleteExistingTextBox(TextBox target) {
+        if (page == null || target == null) return;
+        for (int i = 0, n = page.textBoxCount(); i < n; i++) {
+            if (page.getTextBoxAt(i).id.equals(target.id)) {
+                page.history.execute(page, new CommandHistory.DeleteSelectionCommand(
+                        Collections.emptyList(), Collections.emptyList(),
+                        Collections.singletonList(new CommandHistory.IndexedTextBox(i, target))));
+                clearSelection();
+                scheduleAutosave(true);
+                notifyHud();
+                invalidate();
+                return;
+            }
+        }
+    }
+
+    public void undo() {
+        if (page == null) return;
+        clearSelection();
+        Enums.ThemeId prevTheme = page.theme;
+        if (page.history.undo(page)) {
+            syncSaoOverlay();
+            if (page.theme != prevTheme && canvasListener != null) {
+                canvasListener.onThemeSyncNeeded(page.theme);
+            }
+            scheduleAutosave(true);
+            notifyHud();
+            invalidate();
+        }
+    }
+
+    public void redo() {
+        if (page == null) return;
+        clearSelection();
+        Enums.ThemeId prevTheme = page.theme;
+        if (page.history.redo(page)) {
+            syncSaoOverlay();
+            if (page.theme != prevTheme && canvasListener != null) {
+                canvasListener.onThemeSyncNeeded(page.theme);
+            }
+            scheduleAutosave(true);
+            notifyHud();
+            invalidate();
+        }
+    }
+
+    public void applyPageStyle(Enums.TemplateType template, Enums.CellSizePreset cellSize, Enums.ThemeId theme) {
+        if (page == null) return;
+        if (page.template == template && page.cellSize == cellSize && page.theme == theme) return;
+        boolean switchedToKanji = (template == Enums.TemplateType.KANJI_GRID && page.template != Enums.TemplateType.KANJI_GRID);
+        boolean leftKanji = (template != Enums.TemplateType.KANJI_GRID && page.template == Enums.TemplateType.KANJI_GRID);
+        page.history.execute(page, new CommandHistory.UpdatePageStyleCommand(
+                page.template, page.cellSize, page.theme, template, cellSize, theme));
+        if (switchedToKanji) {
+            smartShapesEnabled = false;
+        } else if (leftKanji) {
+            smartShapesEnabled = profile.isSmartShapesPreferred();
+        }
+        syncSaoOverlay();
+        scheduleAutosave(true);
+        notifyHud();
+        invalidate();
+    }
+
+    public void fitAllNotesOrReset() {
+        if (page == null) return;
+        Rect2D bounds = page.computeContentBounds();
+        if (bounds.isEmpty()) {
+            camera.resetHome();
+        } else {
+            camera.fitBounds(bounds, getWidth(), getHeight(), 40.0);
+        }
+        syncCameraToPage();
+        notifyHud();
+        invalidate();
+    }
+
+    public void resetViewHome() {
+        camera.resetHome();
+        syncCameraToPage();
+        notifyHud();
+        invalidate();
+    }
+
+    public void clearRenderCache() {
+        strokeRenderer.clearCache();
+    }
+
+    public void flushPendingAutosaveCallback() {
+        uiHandler.removeCallbacks(autosaveRunnable);
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        int stripH = Math.min(h, Math.round(200f * density));
+        int top = Math.max(0, (h - stripH) / 2);
+        int stripW = Math.round(36f * density);
+        List<Rect> rects = new ArrayList<>(2);
+        rects.add(new Rect(0, top, stripW, top + stripH));
+        rects.add(new Rect(Math.max(0, w - stripW), top, w, top + stripH));
+        setSystemGestureExclusionRects(rects);
+    }
+
+    @Override
+    public boolean onHoverEvent(MotionEvent event) {
+        stylusBridge.observeMotionButtons(event);
+        int toolType = event.getToolType(0);
+        if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
+            lastStylusScreenX = event.getX(0);
+            lastStylusScreenY = event.getY(0);
+            lastStylusSeenMs = SystemClock.uptimeMillis();
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_HOVER_ENTER) {
+                arbiter.onHover(GestureArbiter.ActionKind.HOVER_ENTER, event.getEventTime());
+            } else if (action == MotionEvent.ACTION_HOVER_MOVE) {
+                arbiter.onHover(GestureArbiter.ActionKind.HOVER_MOVE, event.getEventTime());
+            } else if (action == MotionEvent.ACTION_HOVER_EXIT) {
+                arbiter.onHover(GestureArbiter.ActionKind.HOVER_EXIT, event.getEventTime());
+            }
+        }
+        return super.onHoverEvent(event);
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        stylusBridge.observeMotionButtons(event);
+        return super.onGenericMotionEvent(event);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        stylusBridge.observeMotionButtons(event);
+
+        int actionMasked = event.getActionMasked();
+        int actionIndex = event.getActionIndex();
+        int actionPointerId = event.getPointerId(actionIndex);
+        int stylusIndex = findStylusPointerIndex(event);
+        boolean hasStylus = (stylusIndex >= 0);
+
+        if ((actionMasked == MotionEvent.ACTION_DOWN || actionMasked == MotionEvent.ACTION_POINTER_DOWN)
+                && isStylusTool(event.getToolType(actionIndex))) {
+            requestUnbufferedDispatch(event);
+        }
+
+        // 1. PRIORIDAD ABSOLUTA M3b: consumir el resto del toque si ya disparó SAO o abortó tras vibración.
+        if (consumeRestOfStylusPress) {
+            if (actionMasked == MotionEvent.ACTION_UP
+                    || actionMasked == MotionEvent.ACTION_CANCEL
+                    || (actionMasked == MotionEvent.ACTION_POINTER_UP && actionPointerId == penHoldPointerId)) {
+                consumeRestOfStylusPress = false;
+                penHoldPointerId = -1;
+            }
+            return true;
+        }
+
+        // 2. Menú SAO visible: enrutar ciclo táctil completo (arcos continuos + nodos + ColorDrop).
+        if (saoOverlay.isVisible()) {
+            float tx = event.getX(actionIndex);
+            float ty = event.getY(actionIndex);
+            if (saoOverlay.isCapturingDrag() || saoOverlay.isPointInside(tx, ty)) {
+                saoOverlay.onTouchEvent(actionMasked, tx, ty);
+                invalidate();
+                return true;
+            }
+        }
+
+        // 3. Herramienta Lazo activa (1 puntero de lápiz o 1 dedo si Finger-Lock está desactivado).
+        // Si hay 2+ dedos, delegar directamente a GestureArbiter para conservar Pan/Zoom en todo momento.
+        if (activeTool == Enums.ToolType.LASSO && page != null) {
+            boolean twoOrMoreFingers = (event.getPointerCount() >= 2 && !hasStylus);
+            if (twoOrMoreFingers) {
+                abortLiveLassoInteraction();
+            } else if (hasStylus || (!isFingerLockEnabled() && event.getPointerCount() == 1)) {
+                int idx = hasStylus ? stylusIndex : 0;
+                float lx = event.getX(idx);
+                float ly = event.getY(idx);
+                if (hasStylus) {
+                    lastStylusScreenX = lx;
+                    lastStylusScreenY = ly;
+                    lastStylusSeenMs = SystemClock.uptimeMillis();
+                }
+                if (handleLassoTouch(actionMasked, lx, ly)) {
+                    invalidate();
+                    return true;
+                }
+            }
+        }
+
+        // 4. Seguimiento del lápiz real (incluye palma apoyada en índice 0) y Pen-Hold SAO / Relleno 2.0 s.
+        if (hasStylus) {
+            int stylusPtrId = event.getPointerId(stylusIndex);
+            float sx = event.getX(stylusIndex);
+            float sy = event.getY(stylusIndex);
+            lastStylusScreenX = sx;
+            lastStylusScreenY = sy;
+            lastStylusSeenMs = SystemClock.uptimeMillis();
+            if (motionPredictor != null) {
+                motionPredictor.record(event);
+            }
+
+            boolean stylusLanding = (actionMasked == MotionEvent.ACTION_DOWN || actionMasked == MotionEvent.ACTION_POINTER_DOWN)
+                    && isStylusTool(event.getToolType(actionIndex));
+            boolean stylusLifting = (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL)
+                    || (actionMasked == MotionEvent.ACTION_POINTER_UP && actionPointerId == penHoldPointerId);
+
+            if (stylusLanding && !saoOverlay.isVisible()) {
+                penHoldArmed = true;
+                penHoldBuzzed = false;
+                penHoldPointerId = stylusPtrId;
+                penHoldX = sx;
+                penHoldY = sy;
+                penHoldDownMs = SystemClock.uptimeMillis();
+                cancelPenHoldTimers();
+                penHoldArmed = true;
+                if (penHoldSaoEnabled) {
+                    uiHandler.postDelayed(penHoldBuzzRunnable, PEN_HOLD_BUZZ_MS);
+                } else {
+                    // Sin Pen-Hold SAO: mantener quieto 2.0 s dispara Relleno vectorial / tinte de fondo.
+                    uiHandler.postDelayed(stationaryFillWarnRunnable, FILL_WARN_MS);
+                }
+            } else if (actionMasked == MotionEvent.ACTION_MOVE && penHoldArmed && stylusPtrId == penHoldPointerId) {
+                if (Math.hypot(sx - penHoldX, sy - penHoldY) > PEN_HOLD_SLOP_DP * density) {
+                    boolean wasBuzzedOrFillRing = penHoldBuzzed || (fillRingVisible && fillRingForStationary);
+                    cancelPenHoldTimers();
+                    if (wasBuzzedOrFillRing) {
+                        arbiter.onInput(new GestureArbiter.InputSample(
+                                GestureArbiter.ActionKind.CANCEL, stylusPtrId, event.getEventTime(), true,
+                                new GestureArbiter.PointerData[0]));
+                        consumeRestOfStylusPress = true;
+                        return true;
+                    }
+                }
+            } else if (stylusLifting && penHoldArmed) {
+                boolean wasBuzzedOrFillRing = penHoldBuzzed || (fillRingVisible && fillRingForStationary);
+                cancelPenHoldTimers();
+                if (wasBuzzedOrFillRing) {
+                    arbiter.onInput(new GestureArbiter.InputSample(
+                            GestureArbiter.ActionKind.CANCEL, stylusPtrId, event.getEventTime(), true,
+                            new GestureArbiter.PointerData[0]));
+                    penHoldPointerId = -1;
+                    return true;
+                }
+                penHoldPointerId = -1;
+            }
+        }
+
+        if (penHoldBuzzed || (fillRingVisible && fillRingForStationary)) {
+            return true;
+        }
+
+        // 5. Drenar muestras históricas 240 Hz usando stylusIndex real.
+        if (actionMasked == MotionEvent.ACTION_MOVE && hasStylus && arbiter.getState() == GestureArbiter.State.STYLUS_DRAWING) {
+            int histSize = event.getHistorySize();
+            for (int h = 0; h < histSize; h++) {
+                float hx = event.getHistoricalX(stylusIndex, h);
+                float hy = event.getHistoricalY(stylusIndex, h);
+                float hp = event.getHistoricalPressure(stylusIndex, h);
+                long ht = event.getHistoricalEventTime(h);
+                if (erasingNow) {
+                    double wx = camera.screenToWorldX(hx);
+                    double wy = camera.screenToWorldY(hy);
+                    applyEraseSegment(lastEraseWorldX, lastEraseWorldY, wx, wy, hx, hy, hp, ht);
+                } else if (liveBuffer.isActive() && !shapeSnappedThisStroke) {
+                    liveBuffer.appendSample(camera.screenToWorldX(hx), camera.screenToWorldY(hy), hp, ht);
+                }
+            }
+        }
+
+        // 6. Despachar muestra normalizada a GestureArbiter.
+        GestureArbiter.ActionKind mappedAction = mapAction(actionMasked);
+        if (mappedAction != null) {
+            int count = event.getPointerCount();
+            GestureArbiter.PointerData[] ptrs = new GestureArbiter.PointerData[count];
+            for (int i = 0; i < count; i++) {
+                float majorMm = (event.getTouchMajor(i) / xdpi) * 25.4f;
+                ptrs[i] = new GestureArbiter.PointerData(
+                        event.getPointerId(i),
+                        event.getX(i),
+                        event.getY(i),
+                        event.getPressure(i),
+                        majorMm,
+                        mapToolType(event.getToolType(i)));
+            }
+            boolean canceledFlag = (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
+            arbiter.onInput(new GestureArbiter.InputSample(
+                    mappedAction, actionPointerId, event.getEventTime(), canceledFlag, ptrs));
+        }
+
+        // 7. Punta predictiva API 34+ en double (desactivada limpiamente en API 31–33 sin crashear).
+        if (actionMasked == MotionEvent.ACTION_MOVE && hasStylus && liveBuffer.isActive()
+                && !shapeSnappedThisStroke && motionPredictor != null
+                && (activeTool == Enums.ToolType.PEN || activeTool == Enums.ToolType.PENCIL)
+                && motionPredictor.isAvailable(event.getDeviceId(), event.getSource())) {
+            int stylusId = event.getPointerId(stylusIndex);
+            MotionEvent predicted = motionPredictor.predictAhead(event, 7_000_000L);
+            if (predicted != null) {
+                try {
+                    int pIdx = predicted.findPointerIndex(stylusId);
+                    if (pIdx < 0 && predicted.getPointerCount() > 0) pIdx = 0;
+                    if (pIdx >= 0) {
+                        predictedWorldX = camera.screenToWorldX(predicted.getX(pIdx));
+                        predictedWorldY = camera.screenToWorldY(predicted.getY(pIdx));
+                        hasPredictedTip = true;
+                    }
+                } finally {
+                    predicted.recycle();
+                }
+            } else {
+                hasPredictedTip = false;
+            }
+        } else if (actionMasked != MotionEvent.ACTION_MOVE) {
+            hasPredictedTip = false;
+        }
+
+        return true;
+    }
+
+    // ---- Lógica interactiva del Lazo (144 Hz GPU preview + horneado atómico en UP) ----
+
+    private boolean handleLassoTouch(int actionMasked, float sx, float sy) {
+        double wx = camera.screenToWorldX(sx);
+        double wy = camera.screenToWorldY(sy);
+
+        switch (actionMasked) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                if (activeSelection != null && !activeSelection.isEmpty()) {
+                    double hitRadiusWorld = Math.max(10.0, (22.0 * density) / Math.max(0.1, camera.getPxPerPt()));
+                    int handle = SelectionTransform.hitTestCornerHandle(activeSelection.bounds, wx, wy, hitRadiusWorld);
+                    if (handle != SelectionTransform.HANDLE_NONE) {
+                        double[] anchor = SelectionTransform.getOppositeAnchor(activeSelection.bounds, handle);
+                        double[] corner = SelectionTransform.getHandleCorner(activeSelection.bounds, handle);
+                        lassoPreviewAnchorX = anchor[0];
+                        lassoPreviewAnchorY = anchor[1];
+                        lassoPreviewCorner0X = corner[0];
+                        lassoPreviewCorner0Y = corner[1];
+                        lassoPreviewScale = 1.0;
+                        lassoPreviewTx = 0.0;
+                        lassoPreviewTy = 0.0;
+                        lassoInteraction = LASSO_SCALING;
+                        return true;
+                    }
+                    if (activeSelection.bounds.inflated(8.0 / Math.max(0.2, camera.getZoom())).contains(wx, wy)) {
+                        lassoDragStartWorldX = wx;
+                        lassoDragStartWorldY = wy;
+                        lassoPreviewAnchorX = activeSelection.bounds.centerX();
+                        lassoPreviewAnchorY = activeSelection.bounds.centerY();
+                        lassoPreviewScale = 1.0;
+                        lassoPreviewTx = 0.0;
+                        lassoPreviewTy = 0.0;
+                        lassoInteraction = LASSO_MOVING;
+                        return true;
+                    }
+                    // Toque fuera de la caja seleccionada: limpiar selección e iniciar un lazo nuevo.
+                    clearSelection();
+                }
+
+                lassoInteraction = LASSO_DRAWING;
+                lassoPtsCount = 0;
+                appendLassoWorldPoint(wx, wy);
+                return true;
+            }
+
+            case MotionEvent.ACTION_MOVE: {
+                if (lassoInteraction == LASSO_DRAWING) {
+                    appendLassoWorldPoint(wx, wy);
+                    return true;
+                } else if (lassoInteraction == LASSO_MOVING) {
+                    lassoPreviewTx = wx - lassoDragStartWorldX;
+                    lassoPreviewTy = wy - lassoDragStartWorldY;
+                    return true;
+                } else if (lassoInteraction == LASSO_SCALING) {
+                    lassoPreviewScale = SelectionTransform.computeUniformScale(
+                            lassoPreviewAnchorX, lassoPreviewAnchorY,
+                            lassoPreviewCorner0X, lassoPreviewCorner0Y,
+                            wx, wy);
+                    return true;
+                }
+                return false;
+            }
+
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP: {
+                if (lassoInteraction == LASSO_DRAWING) {
+                    lassoInteraction = LASSO_IDLE;
+                    LassoSelector.Selection sel = LassoSelector.select(page, lassoPtsX, lassoPtsY, lassoPtsCount);
+                    lassoPtsCount = 0;
+                    if (!sel.isEmpty()) {
+                        activeSelection = sel;
+                        if (canvasListener != null) {
+                            canvasListener.onLassoSelectionChanged(true, sel.textBoxIds.size() == 1);
+                        }
+                    } else {
+                        clearSelection();
+                    }
+                    return true;
+                } else if (lassoInteraction == LASSO_MOVING || lassoInteraction == LASSO_SCALING) {
+                    bakeLassoTransformToPage();
+                    lassoInteraction = LASSO_IDLE;
+                    resetLassoPreview();
+                    return true;
+                }
+                return false;
+            }
+
+            case MotionEvent.ACTION_CANCEL:
+                abortLiveLassoInteraction();
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private void abortLiveLassoInteraction() {
+        lassoInteraction = LASSO_IDLE;
+        lassoPtsCount = 0;
+        resetLassoPreview();
+    }
+
+    private void resetLassoPreview() {
+        lassoPreviewScale = 1.0;
+        lassoPreviewTx = 0.0;
+        lassoPreviewTy = 0.0;
+    }
+
+    private void appendLassoWorldPoint(double wx, double wy) {
+        if (lassoPtsCount > 0) {
+            double dx = wx - lassoPtsX[lassoPtsCount - 1];
+            double dy = wy - lassoPtsY[lassoPtsCount - 1];
+            if (dx * dx + dy * dy < 4.0) return;
+        }
+        if (lassoPtsCount >= lassoPtsX.length) {
+            int cap = lassoPtsX.length * 2;
+            lassoPtsX = Arrays.copyOf(lassoPtsX, cap);
+            lassoPtsY = Arrays.copyOf(lassoPtsY, cap);
+        }
+        lassoPtsX[lassoPtsCount] = wx;
+        lassoPtsY[lassoPtsCount] = wy;
+        lassoPtsCount++;
+    }
+
+    /** Hornea una transformación de Lazo en 1 solo TransformSelectionCommand preservando orden Z. */
+    private void bakeLassoTransformToPage() {
+        if (page == null || activeSelection == null || activeSelection.isEmpty()) return;
+        boolean changed = Math.abs(lassoPreviewScale - 1.0) > 1e-3
+                || Math.abs(lassoPreviewTx) > 0.25
+                || Math.abs(lassoPreviewTy) > 0.25;
+        if (!changed) return;
+
+        List<CommandHistory.ReplacedStroke> rStrokes = new ArrayList<>();
+        List<CommandHistory.ReplacedFill> rFills = new ArrayList<>();
+        List<CommandHistory.ReplacedTextBox> rTexts = new ArrayList<>();
+
+        Set<UUID> newStrokeIds = new HashSet<>();
+        Set<UUID> newFillIds = new HashSet<>();
+        Set<UUID> newTextIds = new HashSet<>();
+        Rect2D newBounds = Rect2D.empty();
+
+        for (int i = 0, n = page.strokeCount(); i < n; i++) {
+            Stroke s = page.getStrokeAt(i);
+            if (activeSelection.strokeIds.contains(s.id)) {
+                Stroke ns = SelectionTransform.transformStroke(s, lassoPreviewAnchorX, lassoPreviewAnchorY,
+                        lassoPreviewScale, lassoPreviewTx, lassoPreviewTy);
+                rStrokes.add(new CommandHistory.ReplacedStroke(i, s, ns));
+                newStrokeIds.add(ns.id);
+                newBounds.unionInPlace(ns.worldBounds);
+            }
+        }
+        for (int i = 0, n = page.fillCount(); i < n; i++) {
+            FillRegion f = page.getFillAt(i);
+            if (activeSelection.fillIds.contains(f.id)) {
+                FillRegion nf = f.transformed(lassoPreviewAnchorX, lassoPreviewAnchorY,
+                        lassoPreviewScale, lassoPreviewTx, lassoPreviewTy);
+                rFills.add(new CommandHistory.ReplacedFill(i, f, nf));
+                newFillIds.add(nf.id);
+                newBounds.unionInPlace(nf.worldBounds);
+            }
+        }
+        for (int i = 0, n = page.textBoxCount(); i < n; i++) {
+            TextBox tb = page.getTextBoxAt(i);
+            if (activeSelection.textBoxIds.contains(tb.id)) {
+                TextBox ntb = tb.transformed(lassoPreviewAnchorX, lassoPreviewAnchorY,
+                        lassoPreviewScale, lassoPreviewTx, lassoPreviewTy);
+                rTexts.add(new CommandHistory.ReplacedTextBox(i, tb, ntb));
+                newTextIds.add(ntb.id);
+                newBounds.unionInPlace(ntb.worldBounds);
+            }
+        }
+
+        if (!rStrokes.isEmpty() || !rFills.isEmpty() || !rTexts.isEmpty()) {
+            page.history.execute(page, new CommandHistory.TransformSelectionCommand(rStrokes, rFills, rTexts));
+            activeSelection = new LassoSelector.Selection(newStrokeIds, newFillIds, newTextIds, newBounds);
+            scheduleAutosave(true);
+            notifyHud();
+        }
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        if (page == null) {
+            canvas.drawColor(Enums.ThemeId.CHARCOAL_DARK.backgroundArgb);
+            return;
+        }
+
+        StrokeCanvasRenderer.SelectionPreview preview = null;
+        if (activeSelection != null && (lassoInteraction == LASSO_MOVING || lassoInteraction == LASSO_SCALING)) {
+            preview = new StrokeCanvasRenderer.SelectionPreview(
+                    activeSelection.strokeIds, activeSelection.fillIds, activeSelection.textBoxIds,
+                    lassoPreviewAnchorX, lassoPreviewAnchorY, lassoPreviewScale, lassoPreviewTx, lassoPreviewTy);
+        }
+
+        strokeRenderer.renderPage(
+                canvas, page, camera, templateRenderer,
+                getWidth(), getHeight(), true, false,
+                liveBuffer, predictedWorldX, predictedWorldY, hasPredictedTip, preview);
+
+        // Z6: Lazo libre dibujándose o caja seleccionada + 4 handles de esquina.
+        if (lassoInteraction == LASSO_DRAWING && lassoPtsCount >= 2) {
+            lassoLoopPath.reset();
+            lassoLoopPath.moveTo(camera.worldToScreenX(lassoPtsX[0]), camera.worldToScreenY(lassoPtsY[0]));
+            for (int i = 1; i < lassoPtsCount; i++) {
+                lassoLoopPath.lineTo(camera.worldToScreenX(lassoPtsX[i]), camera.worldToScreenY(lassoPtsY[i]));
+            }
+            canvas.drawPath(lassoLoopPath, lassoLinePaint);
+        } else if (activeSelection != null && !activeSelection.isEmpty()) {
+            drawSelectionBoxAndHandles(canvas, activeSelection.bounds);
+        }
+
+        // Z6: Anillo guía dinámico del Borrador.
+        if (erasingNow) {
+            double displayPt = eraserDynamics.computeDisplayRadiusPt(eraserRadiusPt);
+            float visualR = Math.max(8f * density, (float) (displayPt * (xdpi / 72.0)));
+            canvas.drawCircle(eraserCursorScreenX, eraserCursorScreenY, visualR,
+                    erasingPrecisionNow ? eraserPrecisionCursorPaint : eraserStrokeCursorPaint);
+        }
+
+        // Z6: Anillo de carga SAO (450 ms -> 720 ms).
+        if (penHoldBuzzed && penHoldArmed) {
+            float span = Math.max(1f, (float) (PEN_HOLD_OPEN_MS - PEN_HOLD_BUZZ_MS));
+            float prog = Math.min(1f, (SystemClock.uptimeMillis() - penHoldBuzzStartMs) / span);
+            float r = 22f * density;
+            holdRingRect.set(penHoldX - r, penHoldY - r, penHoldX + r, penHoldY + r);
+            canvas.drawCircle(penHoldX, penHoldY, r, holdRingBgPaint);
+            canvas.drawArc(holdRingRect, -90f, 360f * prog, false, holdRingArcPaint);
+            postInvalidateOnAnimation();
+        }
+
+        // Z6: Anillo de aviso progresivo para Relleno 2.0 s (1200 ms -> 2000 ms).
+        if (fillRingVisible) {
+            float span = Math.max(1f, (float) (FILL_COMMIT_MS - FILL_WARN_MS));
+            float prog = Math.min(1f, (SystemClock.uptimeMillis() - fillRingStartMs) / span);
+            float r = 26f * density;
+            holdRingRect.set(fillRingX - r, fillRingY - r, fillRingX + r, fillRingY + r);
+            canvas.drawCircle(fillRingX, fillRingY, r, holdRingBgPaint);
+            canvas.drawArc(holdRingRect, -90f, 360f * prog, false, fillRingArcPaint);
+            postInvalidateOnAnimation();
+        }
+
+        // Z7: Menú radial SAO.
+        if (saoOverlay.isVisible()) {
+            saoOverlay.draw(canvas);
+            if (saoOverlay.isAnimating()) {
+                postInvalidateOnAnimation();
+            }
+        }
+    }
+
+    private void drawSelectionBoxAndHandles(Canvas canvas, Rect2D bounds) {
+        double minX = lassoPreviewAnchorX + (bounds.minX - lassoPreviewAnchorX) * lassoPreviewScale + lassoPreviewTx;
+        double maxX = lassoPreviewAnchorX + (bounds.maxX - lassoPreviewAnchorX) * lassoPreviewScale + lassoPreviewTx;
+        double minY = lassoPreviewAnchorY + (bounds.minY - lassoPreviewAnchorY) * lassoPreviewScale + lassoPreviewTy;
+        double maxY = lassoPreviewAnchorY + (bounds.maxY - lassoPreviewAnchorY) * lassoPreviewScale + lassoPreviewTy;
+
+        float l = camera.worldToScreenX(Math.min(minX, maxX));
+        float r = camera.worldToScreenX(Math.max(minX, maxX));
+        float t = camera.worldToScreenY(Math.min(minY, maxY));
+        float b = camera.worldToScreenY(Math.max(minY, maxY));
+
+        selectionScreenRect.set(l - 6f * density, t - 6f * density, r + 6f * density, b + 6f * density);
+        canvas.drawRect(selectionScreenRect, lassoBoxPaint);
+
+        float hr = 7.5f * density;
+        float[] cx = { selectionScreenRect.left, selectionScreenRect.right, selectionScreenRect.right, selectionScreenRect.left };
+        float[] cy = { selectionScreenRect.top, selectionScreenRect.top, selectionScreenRect.bottom, selectionScreenRect.bottom };
+        for (int i = 0; i < 4; i++) {
+            canvas.drawCircle(cx[i], cy[i], hr, lassoHandleFillPaint);
+            canvas.drawCircle(cx[i], cy[i], hr, eraserPrecisionCursorPaint);
+        }
+    }
+
+    private void applyEraseSegment(
+            double ax, double ay, double bx, double by,
+            float screenX, float screenY, float pressure, long timeMs) {
+        if (page == null) return;
+        double distDp = Math.hypot(screenX - lastEraseScreenX, screenY - lastEraseScreenY) / Math.max(0.5f, density);
+        long dtMs = Math.max(1L, timeMs - lastEraseTimeMs);
+        eraserDynamics.update(distDp, dtMs, pressure);
+
+        double worldR = eraserDynamics.computeWorldRadiusPt(eraserRadiusPt, camera.getZoom());
+        boolean hitStroke;
+        if (erasingPrecisionNow) {
+            hitStroke = eraseSession.erasePrecisionAlongSegment(page, ax, ay, bx, by, worldR);
+        } else {
+            hitStroke = eraseSession.eraseWholeAlongSegment(page, ax, ay, bx, by, worldR);
+        }
+
+        // Si el borrador pasa sobre una región de relleno vectorial Z2, eliminarla atómicamente.
+        if (!hitStroke && page.fillCount() > 0) {
+            for (int i = page.fillCount() - 1; i >= 0; i--) {
+                FillRegion f = page.getFillAt(i);
+                if (f.worldBounds.contains(bx, by)
+                        && PolygonGeometry.pointInRelativePolygon(bx, by, f.originX, f.originY, f.dx, f.dy, f.vertexCount())) {
+                    pendingErasedFills.add(new CommandHistory.IndexedFill(i, f));
+                    page.removeFillAtRaw(i);
+                    break;
+                }
+            }
+        }
+
+        lastEraseWorldX = bx;
+        lastEraseWorldY = by;
+        lastEraseScreenX = screenX;
+        lastEraseScreenY = screenY;
+        lastEraseTimeMs = timeMs;
+    }
+
+    private void scheduleDrawPauseTimers(float sx, float sy) {
+        cancelShapeAndFillTimers();
+        if (smartShapesEnabled && !shapeSnappedThisStroke) {
+            uiHandler.postDelayed(shapeHoldRunnable, SHAPE_HOLD_MS);
+        }
+        uiHandler.postDelayed(drawFillWarnRunnable, FILL_WARN_MS);
+    }
+
+    private void cancelShapeAndFillTimers() {
+        uiHandler.removeCallbacks(shapeHoldRunnable);
+        cancelFillOnlyTimers();
+    }
+
+    private void cancelFillOnlyTimers() {
+        uiHandler.removeCallbacks(drawFillWarnRunnable);
+        uiHandler.removeCallbacks(drawFillCommitRunnable);
+        if (fillRingVisible && !fillRingForStationary) {
+            fillRingVisible = false;
+            invalidate();
+        }
+    }
+
+    private void removeImmediateBounceStrokeIfPresent() {
+        if (page == null || lastCommittedStrokeId == null || lastCommittedStrokeBounds == null) return;
+        long gapMs = penHoldDownMs - lastCommittedStrokeMs;
+        if (gapMs < 0L || gapMs > BOUNCE_CLEANUP_WINDOW_MS) return;
+        int n = page.strokeCount();
+        if (n == 0) return;
+        Stroke top = page.getStrokeAt(n - 1);
+        if (!top.id.equals(lastCommittedStrokeId)) return;
+
+        double maxSpan = Math.max(lastCommittedStrokeBounds.width(), lastCommittedStrokeBounds.height());
+        double holdWx = camera.screenToWorldX(penHoldX);
+        double holdWy = camera.screenToWorldY(penHoldY);
+        double distWorld = Math.hypot(
+                lastCommittedStrokeBounds.centerX() - holdWx,
+                lastCommittedStrokeBounds.centerY() - holdWy);
+        double maxProximity = Math.max(22.0, (24.0 * density) / Math.max(0.1, camera.getPxPerPt()));
+
+        if (maxSpan <= 18.0 && distWorld <= maxProximity) {
+            page.history.undo(page);
+            lastCommittedStrokeId = null;
+            lastCommittedStrokeBounds = null;
+            notifyHud();
+        }
+    }
+
+    private void cancelPenHoldTimers() {
+        boolean redraw = penHoldBuzzed || (fillRingVisible && fillRingForStationary);
+        penHoldArmed = false;
+        penHoldBuzzed = false;
+        if (fillRingForStationary) {
+            fillRingVisible = false;
+            fillRingForStationary = false;
+        }
+        uiHandler.removeCallbacks(penHoldBuzzRunnable);
+        uiHandler.removeCallbacks(penHoldOpenRunnable);
+        uiHandler.removeCallbacks(stationaryFillWarnRunnable);
+        uiHandler.removeCallbacks(stationaryFillCommitRunnable);
+        if (redraw) {
+            invalidate();
+        }
+    }
+
+    private void abortProvisionalInk() {
+        hasPredictedTip = false;
+        if (erasingNow) {
+            erasingNow = false;
+            eraserDynamics.reset();
+            eraseSession.cancelAndRevert(page);
+            if (!pendingErasedFills.isEmpty() && page != null) {
+                new CommandHistory.DeleteSelectionCommand(
+                        Collections.emptyList(), pendingErasedFills, Collections.emptyList()).revert(page);
+                pendingErasedFills.clear();
+            }
+        } else {
+            liveBuffer.cancel();
+        }
+    }
+
+    private int findStylusPointerIndex(MotionEvent event) {
+        int actionIdx = event.getActionIndex();
+        if (actionIdx >= 0 && actionIdx < event.getPointerCount() && isStylusTool(event.getToolType(actionIdx))) {
+            return actionIdx;
+        }
+        int count = event.getPointerCount();
+        for (int i = 0; i < count; i++) {
+            if (isStylusTool(event.getToolType(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isStylusTool(int toolType) {
+        return toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER;
+    }
+
+    private void syncCameraToPage() {
+        if (page != null) {
+            page.camX = camera.getCamX();
+            page.camY = camera.getCamY();
+            page.zoom = camera.getZoom();
+            page.metaDirty = true;
+            scheduleAutosave(false);
+        }
+    }
+
+    private void scheduleAutosave(boolean countsAsCommand) {
+        if (countsAsCommand) {
+            commandsSinceSave++;
+        }
+        uiHandler.removeCallbacks(autosaveRunnable);
+        if (commandsSinceSave >= AUTOSAVE_COMMAND_BATCH) {
+            autosaveRunnable.run();
+        } else {
+            uiHandler.postDelayed(autosaveRunnable, AUTOSAVE_DEBOUNCE_MS);
+        }
+    }
+
+    private void syncSaoOverlay() {
+        Enums.ThemeId theme = (page != null) ? page.theme : Enums.ThemeId.CHARCOAL_DARK;
+        float writeW = getWritingWidthForTool(lastWritingTool);
+        saoOverlay.syncState(activeTool, lastWritingTool, theme, getActiveColor(), writeW,
+                eraserRadiusPt, highlighterOpacity, precisionEraserMode, profile.getRecentColors());
+    }
+
+    private void notifyHud() {
+        if (canvasListener != null) {
+            canvasListener.onHudStateChanged();
+        }
+    }
+
+    private void notifyMessage(int resId) {
+        if (canvasListener != null) {
+            canvasListener.onFeedbackMessage(resId);
+        }
+    }
+
+    private static GestureArbiter.ActionKind mapAction(int actionMasked) {
+        switch (actionMasked) {
+            case MotionEvent.ACTION_DOWN: return GestureArbiter.ActionKind.DOWN;
+            case MotionEvent.ACTION_POINTER_DOWN: return GestureArbiter.ActionKind.POINTER_DOWN;
+            case MotionEvent.ACTION_MOVE: return GestureArbiter.ActionKind.MOVE;
+            case MotionEvent.ACTION_POINTER_UP: return GestureArbiter.ActionKind.POINTER_UP;
+            case MotionEvent.ACTION_UP: return GestureArbiter.ActionKind.UP;
+            case MotionEvent.ACTION_CANCEL: return GestureArbiter.ActionKind.CANCEL;
+            default: return null;
+        }
+    }
+
+    private static GestureArbiter.PointerKind mapToolType(int toolType) {
+        if (toolType == MotionEvent.TOOL_TYPE_ERASER) return GestureArbiter.PointerKind.ERASER_TIP;
+        if (toolType == MotionEvent.TOOL_TYPE_STYLUS) return GestureArbiter.PointerKind.STYLUS;
+        return GestureArbiter.PointerKind.FINGER;
+    }
+
+    /** Envoltorio perezoso de MotionPredictor (API 34+) seguro al cargar la clase en API 31–33. */
+    private static final class Api34Predictor {
+        private final MotionPredictor delegate;
+
+        Api34Predictor(Context context) {
+            this.delegate = new MotionPredictor(context);
+        }
+
+        void record(MotionEvent event) {
+            delegate.record(event);
+        }
+
+        boolean isAvailable(int deviceId, int source) {
+            return delegate.isPredictionAvailable(deviceId, source);
+        }
+
+        MotionEvent predictAhead(MotionEvent event, long leadNanos) {
+            return delegate.predict(event.getEventTimeNanos() + leadNanos);
+        }
+    }
+}
