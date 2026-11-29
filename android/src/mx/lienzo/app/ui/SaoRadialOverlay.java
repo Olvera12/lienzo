@@ -480,9 +480,9 @@ public final class SaoRadialOverlay {
                 callback.onSelectTool(n.tool);
             }
         } else if (n.kind == 2 || n.kind == 3) {
-            paletteExpanded = false;
+            // Mantener SAO abierto al seleccionar color para no obligar al usuario a reabrirlo.
             callback.onSelectColor(n.token);
-            callback.onRequestClose();
+            rebuildNodes();
         } else if (n.kind == 5) {
             callback.onSelectOpacity(n.value);
         } else if (n.kind == 6) {
@@ -787,20 +787,14 @@ public final class SaoRadialOverlay {
                 cn.r = nodeR;
                 nodes.add(cn);
             }
-            // Acciones rápidas de Fase 4 en la parte inferior de la paleta expandida (+ Color libre y Gotero).
+            // Acción rápida centrada en la paleta expandida para abrir la paleta libre HSV y guardados.
+            // (El Gotero vive ahora en la barra superior junto a las opciones de papel).
             RadialNode customNode = new RadialNode();
             customNode.kind = 7;
-            customNode.x = centerX - 44f * effDensity;
+            customNode.x = centerX;
             customNode.y = centerY + 142f * effDensity;
-            customNode.r = 26f * effDensity;
+            customNode.r = 28f * effDensity;
             nodes.add(customNode);
-
-            RadialNode dropperNode = new RadialNode();
-            dropperNode.kind = 8;
-            dropperNode.x = centerX + 44f * effDensity;
-            dropperNode.y = centerY + 142f * effDensity;
-            dropperNode.r = 26f * effDensity;
-            nodes.add(dropperNode);
             return;
         }
 

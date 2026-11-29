@@ -33,6 +33,7 @@ public final class ColorPickerDialog {
     public interface Listener {
         void onColorChosen(ColorToken token);
         void onRequestEyedropper();
+        default void onDismissed() {}
     }
 
     // Paleta curada de 8 tintas útiles para apuntes, diagramas y estudio.
@@ -204,6 +205,11 @@ public final class ColorPickerDialog {
             }
         });
 
+        dialog.setOnDismissListener(d -> {
+            if (listener != null) {
+                listener.onDismissed();
+            }
+        });
         dialog.show();
     }
 

@@ -175,6 +175,10 @@ public final class InfiniteCanvasView extends View {
     private final Runnable stationaryFillWarnRunnable;
     private final Runnable stationaryFillCommitRunnable;
 
+    // Supresión breve de toques residuales al cerrar menús/diálogos para nunca manchar la hoja.
+    private long suppressCanvasTouchUntilMs = 0L;
+    private boolean suppressingResidualGesture = false;
+
     // Registro de último micro-trazo para limpieza de rebotes al abrir SAO.
     private UUID lastCommittedStrokeId = null;
     private long lastCommittedStrokeMs = 0L;
@@ -206,6 +210,7 @@ public final class InfiniteCanvasView extends View {
     private static final int LASSO_DRAWING = 1;
     private static final int LASSO_MOVING = 2;
     private static final int LASSO_SCALING = 3;
+    private static final int LASSO_ROTATING = 4;
 
     private int lassoInteraction = LASSO_IDLE;
     private LassoSelector.Selection activeSelection = null;
@@ -219,6 +224,15 @@ public final class InfiniteCanvasView extends View {
     private double lassoPreviewCorner0X, lassoPreviewCorner0Y;
     private double lassoPreviewScale = 1.0;
     private double lassoPreviewTx = 0.0, lassoPreviewTy = 0.0;
+    private double lassoPreviewRotationRad = 0.0;
+    private double lassoRotateStartAngleRad = 0.0;
+    private boolean lassoRotateSnappedPrev = false;
+    private float rotateHandleScreenX = -9999f;
+    private float rotateHandleScreenY = -9999f;
+    private final Paint rotateHandleIconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint rotateBadgeBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint rotateBadgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF rotateArcScratch = new RectF();
 
     // Pinceles de superposiciones Z6 (anillos de carga y Lazo).
     private final Paint holdRingBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -294,6 +308,18 @@ public final class InfiniteCanvasView extends View {
 
         lassoHandleFillPaint.setStyle(Paint.Style.FILL);
         lassoHandleFillPaint.setColor(0xFFF5EFE3);
+
+        rotateHandleIconPaint.setStyle(Paint.Style.STROKE);
+        rotateHandleIconPaint.setStrokeCap(Paint.Cap.ROUND);
+        rotateHandleIconPaint.setStrokeWidth(1.8f * density);
+        rotateHandleIconPaint.setColor(0xFFC84B35);
+
+        rotateBadgeBgPaint.setStyle(Paint.Style.FILL);
+        rotateBadgeBgPaint.setColor(0xF0211F1C);
+
+        rotateBadgeTextPaint.setTextAlign(Paint.Align.CENTER);
+        rotateBadgeTextPaint.setColor(0xFFFFFBF6);
+        rotateBadgeTextPaint.setTextSize(11.5f * density);
 
         colorDropHoverFillPaint.setStyle(Paint.Style.FILL);
         colorDropHoverStrokePaint.setStyle(Paint.Style.STROKE);
@@ -526,9 +552,10 @@ public final class InfiniteCanvasView extends View {
                 } else if (liveBuffer.isActive()) {
                     if (!shapeSnappedThisStroke) {
                         liveBuffer.appendSample(wx, wy, pressure, timeMs);
-                        if (liveBuffer.computeArcLength() > 4.0) {
+                        // Medir en píxeles de pantalla (independiente del zoom) para no cancelar Pen-Hold SAO
+                        // por micro-temblores de 1 px al estar en zoom bajo (ej. 24 %).
+                        if (Math.hypot(x - penHoldX, y - penHoldY) > PEN_HOLD_SLOP_DP * density) {
                             stylusBridge.setStylusActivelyDrawing(true);
-                            // Una vez que el usuario ya está trazando, jamás abrir Pen-Hold SAO.
                             if (penHoldArmed) {
                                 cancelPenHoldTimers();
                             }
@@ -943,6 +970,15 @@ public final class InfiniteCanvasView extends View {
 
     public boolean dismissSaoAtOutsidePoint(float x, float y) {
         return !saoOverlay.isPointInside(x, y) && closeSaoIfOpen();
+    }
+
+    /**
+     * Bloquea toques accidentales durante una ventana corta justo al cerrar un menú o diálogo,
+     * evitando que el toque exterior que cerró la ventana pinte puntos o rayas en la hoja.
+     */
+    public void suppressTouchBriefly(long durationMs) {
+        suppressCanvasTouchUntilMs = Math.max(suppressCanvasTouchUntilMs,
+                SystemClock.uptimeMillis() + Math.max(80L, durationMs));
     }
 
     public boolean isFingerLockEnabled() {
@@ -1432,6 +1468,18 @@ public final class InfiniteCanvasView extends View {
         int stylusIndex = findStylusPointerIndex(event);
         boolean hasStylus = (stylusIndex >= 0);
 
+        // 0. Bloquear gestos residuales justo al cerrar menús/diálogos (nunca pintar al cerrar).
+        if (actionMasked == MotionEvent.ACTION_DOWN && SystemClock.uptimeMillis() < suppressCanvasTouchUntilMs) {
+            suppressingResidualGesture = true;
+            return true;
+        }
+        if (suppressingResidualGesture) {
+            if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
+                suppressingResidualGesture = false;
+            }
+            return true;
+        }
+
         if ((actionMasked == MotionEvent.ACTION_DOWN || actionMasked == MotionEvent.ACTION_POINTER_DOWN)
                 && isStylusTool(event.getToolType(actionIndex))) {
             requestUnbufferedDispatch(event);
@@ -1646,6 +1694,19 @@ public final class InfiniteCanvasView extends View {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 if (activeSelection != null && !activeSelection.isEmpty()) {
+                    // 1. Probar primero el handle circular superior de rotación (girar selección).
+                    if (Math.hypot(sx - rotateHandleScreenX, sy - rotateHandleScreenY) <= 24f * density) {
+                        lassoPreviewAnchorX = activeSelection.bounds.centerX();
+                        lassoPreviewAnchorY = activeSelection.bounds.centerY();
+                        lassoPreviewScale = 1.0;
+                        lassoPreviewTx = 0.0;
+                        lassoPreviewTy = 0.0;
+                        lassoPreviewRotationRad = 0.0;
+                        lassoRotateStartAngleRad = Math.atan2(wy - lassoPreviewAnchorY, wx - lassoPreviewAnchorX);
+                        lassoRotateSnappedPrev = false;
+                        lassoInteraction = LASSO_ROTATING;
+                        return true;
+                    }
                     double hitRadiusWorld = Math.max(10.0, (22.0 * density) / Math.max(0.1, camera.getPxPerPt()));
                     int handle = SelectionTransform.hitTestCornerHandle(activeSelection.bounds, wx, wy, hitRadiusWorld);
                     if (handle != SelectionTransform.HANDLE_NONE) {
@@ -1658,6 +1719,7 @@ public final class InfiniteCanvasView extends View {
                         lassoPreviewScale = 1.0;
                         lassoPreviewTx = 0.0;
                         lassoPreviewTy = 0.0;
+                        lassoPreviewRotationRad = 0.0;
                         lassoInteraction = LASSO_SCALING;
                         return true;
                     }
@@ -1669,6 +1731,7 @@ public final class InfiniteCanvasView extends View {
                         lassoPreviewScale = 1.0;
                         lassoPreviewTx = 0.0;
                         lassoPreviewTy = 0.0;
+                        lassoPreviewRotationRad = 0.0;
                         lassoInteraction = LASSO_MOVING;
                         return true;
                     }
@@ -1696,6 +1759,18 @@ public final class InfiniteCanvasView extends View {
                             lassoPreviewCorner0X, lassoPreviewCorner0Y,
                             wx, wy);
                     return true;
+                } else if (lassoInteraction == LASSO_ROTATING) {
+                    double curAngle = Math.atan2(wy - lassoPreviewAnchorY, wx - lassoPreviewAnchorX);
+                    double rawDelta = curAngle - lassoRotateStartAngleRad;
+                    double snapped = SelectionTransform.snapRightAngle(rawDelta, Math.toRadians(4.0));
+                    boolean isSnapped = (snapped != rawDelta);
+                    if (isSnapped && !lassoRotateSnappedPrev) {
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK,
+                                HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                    }
+                    lassoRotateSnappedPrev = isSnapped;
+                    lassoPreviewRotationRad = snapped;
+                    return true;
                 }
                 return false;
             }
@@ -1715,7 +1790,9 @@ public final class InfiniteCanvasView extends View {
                         clearSelection();
                     }
                     return true;
-                } else if (lassoInteraction == LASSO_MOVING || lassoInteraction == LASSO_SCALING) {
+                } else if (lassoInteraction == LASSO_MOVING
+                        || lassoInteraction == LASSO_SCALING
+                        || lassoInteraction == LASSO_ROTATING) {
                     bakeLassoTransformToPage();
                     lassoInteraction = LASSO_IDLE;
                     resetLassoPreview();
@@ -1743,6 +1820,8 @@ public final class InfiniteCanvasView extends View {
         lassoPreviewScale = 1.0;
         lassoPreviewTx = 0.0;
         lassoPreviewTy = 0.0;
+        lassoPreviewRotationRad = 0.0;
+        lassoRotateSnappedPrev = false;
     }
 
     private void appendLassoWorldPoint(double wx, double wy) {
@@ -1761,10 +1840,12 @@ public final class InfiniteCanvasView extends View {
         lassoPtsCount++;
     }
 
-    /** Hornea una transformación de Lazo en 1 solo TransformSelectionCommand preservando orden Z. */
+    /** Hornea una transformación de Lazo (mover, escalar o rotar) en 1 solo TransformSelectionCommand. */
     private void bakeLassoTransformToPage() {
         if (page == null || activeSelection == null || activeSelection.isEmpty()) return;
-        boolean changed = Math.abs(lassoPreviewScale - 1.0) > 1e-3
+        boolean hasRot = Math.abs(lassoPreviewRotationRad) > 1e-3;
+        boolean changed = hasRot
+                || Math.abs(lassoPreviewScale - 1.0) > 1e-3
                 || Math.abs(lassoPreviewTx) > 0.25
                 || Math.abs(lassoPreviewTy) > 0.25;
         if (!changed) return;
@@ -1781,8 +1862,10 @@ public final class InfiniteCanvasView extends View {
         for (int i = 0, n = page.strokeCount(); i < n; i++) {
             Stroke s = page.getStrokeAt(i);
             if (activeSelection.strokeIds.contains(s.id)) {
-                Stroke ns = SelectionTransform.transformStroke(s, lassoPreviewAnchorX, lassoPreviewAnchorY,
-                        lassoPreviewScale, lassoPreviewTx, lassoPreviewTy);
+                Stroke ns = hasRot
+                        ? SelectionTransform.rotateStroke(s, lassoPreviewAnchorX, lassoPreviewAnchorY, lassoPreviewRotationRad)
+                        : SelectionTransform.transformStroke(s, lassoPreviewAnchorX, lassoPreviewAnchorY,
+                                lassoPreviewScale, lassoPreviewTx, lassoPreviewTy);
                 rStrokes.add(new CommandHistory.ReplacedStroke(i, s, ns));
                 newStrokeIds.add(ns.id);
                 newBounds.unionInPlace(ns.worldBounds);
@@ -1791,8 +1874,10 @@ public final class InfiniteCanvasView extends View {
         for (int i = 0, n = page.fillCount(); i < n; i++) {
             FillRegion f = page.getFillAt(i);
             if (activeSelection.fillIds.contains(f.id)) {
-                FillRegion nf = f.transformed(lassoPreviewAnchorX, lassoPreviewAnchorY,
-                        lassoPreviewScale, lassoPreviewTx, lassoPreviewTy);
+                FillRegion nf = hasRot
+                        ? SelectionTransform.rotateFill(f, lassoPreviewAnchorX, lassoPreviewAnchorY, lassoPreviewRotationRad)
+                        : f.transformed(lassoPreviewAnchorX, lassoPreviewAnchorY,
+                                lassoPreviewScale, lassoPreviewTx, lassoPreviewTy);
                 rFills.add(new CommandHistory.ReplacedFill(i, f, nf));
                 newFillIds.add(nf.id);
                 newBounds.unionInPlace(nf.worldBounds);
@@ -1801,8 +1886,22 @@ public final class InfiniteCanvasView extends View {
         for (int i = 0, n = page.textBoxCount(); i < n; i++) {
             TextBox tb = page.getTextBoxAt(i);
             if (activeSelection.textBoxIds.contains(tb.id)) {
-                TextBox ntb = tb.transformed(lassoPreviewAnchorX, lassoPreviewAnchorY,
-                        lassoPreviewScale, lassoPreviewTx, lassoPreviewTy);
+                TextBox ntb;
+                if (hasRot) {
+                    // Orbitar el centro de la caja de texto alrededor del pivote conservando legibilidad horizontal.
+                    double cx = tb.worldBounds.centerX() - lassoPreviewAnchorX;
+                    double cy = tb.worldBounds.centerY() - lassoPreviewAnchorY;
+                    double cos = Math.cos(lassoPreviewRotationRad);
+                    double sin = Math.sin(lassoPreviewRotationRad);
+                    double newCx = lassoPreviewAnchorX + (cx * cos - cy * sin);
+                    double newCy = lassoPreviewAnchorY + (cx * sin + cy * cos);
+                    double tx = newCx - tb.worldBounds.centerX();
+                    double ty = newCy - tb.worldBounds.centerY();
+                    ntb = tb.transformed(lassoPreviewAnchorX, lassoPreviewAnchorY, 1.0, tx, ty);
+                } else {
+                    ntb = tb.transformed(lassoPreviewAnchorX, lassoPreviewAnchorY,
+                            lassoPreviewScale, lassoPreviewTx, lassoPreviewTy);
+                }
                 rTexts.add(new CommandHistory.ReplacedTextBox(i, tb, ntb));
                 newTextIds.add(ntb.id);
                 newBounds.unionInPlace(ntb.worldBounds);
@@ -1826,10 +1925,12 @@ public final class InfiniteCanvasView extends View {
         }
 
         StrokeCanvasRenderer.SelectionPreview preview = null;
-        if (activeSelection != null && (lassoInteraction == LASSO_MOVING || lassoInteraction == LASSO_SCALING)) {
+        if (activeSelection != null && (lassoInteraction == LASSO_MOVING
+                || lassoInteraction == LASSO_SCALING || lassoInteraction == LASSO_ROTATING)) {
             preview = new StrokeCanvasRenderer.SelectionPreview(
                     activeSelection.strokeIds, activeSelection.fillIds, activeSelection.textBoxIds,
-                    lassoPreviewAnchorX, lassoPreviewAnchorY, lassoPreviewScale, lassoPreviewTx, lassoPreviewTy);
+                    lassoPreviewAnchorX, lassoPreviewAnchorY, lassoPreviewScale, lassoPreviewTx, lassoPreviewTy,
+                    (float) Math.toDegrees(lassoPreviewRotationRad));
         }
 
         strokeRenderer.renderPage(
@@ -2063,6 +2164,32 @@ public final class InfiniteCanvasView extends View {
         float b = camera.worldToScreenY(Math.max(minY, maxY));
 
         selectionScreenRect.set(l - 6f * density, t - 6f * density, r + 6f * density, b + 6f * density);
+        float pivX = camera.worldToScreenX(lassoPreviewAnchorX);
+        float pivY = camera.worldToScreenY(lassoPreviewAnchorY);
+        float rotDeg = (lassoInteraction == LASSO_ROTATING) ? (float) Math.toDegrees(lassoPreviewRotationRad) : 0f;
+
+        float stemLen = 28f * density;
+        boolean placeBelow = (selectionScreenRect.top - stemLen) < (safeTop + 58f * density);
+        float localRotX = selectionScreenRect.centerX();
+        float localRotY = placeBelow ? (selectionScreenRect.bottom + stemLen) : (selectionScreenRect.top - stemLen);
+        float localStemY0 = placeBelow ? selectionScreenRect.bottom : selectionScreenRect.top;
+
+        // Actualizar posición real en pantalla del handle de rotación (para hit-test en ACTION_DOWN).
+        if (Math.abs(rotDeg) < 0.01f) {
+            rotateHandleScreenX = localRotX;
+            rotateHandleScreenY = localRotY;
+        } else {
+            double rad = lassoPreviewRotationRad;
+            double dx = localRotX - pivX;
+            double dy = localRotY - pivY;
+            rotateHandleScreenX = (float) (pivX + dx * Math.cos(rad) - dy * Math.sin(rad));
+            rotateHandleScreenY = (float) (pivY + dx * Math.sin(rad) + dy * Math.cos(rad));
+        }
+
+        canvas.save();
+        if (Math.abs(rotDeg) > 0.01f) {
+            canvas.rotate(rotDeg, pivX, pivY);
+        }
         canvas.drawRect(selectionScreenRect, lassoBoxPaint);
 
         float hr = 7.5f * density;
@@ -2071,6 +2198,32 @@ public final class InfiniteCanvasView extends View {
         for (int i = 0; i < 4; i++) {
             canvas.drawCircle(cx[i], cy[i], hr, lassoHandleFillPaint);
             canvas.drawCircle(cx[i], cy[i], hr, eraserPrecisionCursorPaint);
+        }
+
+        // Tallo + handle circular de rotación (girar selección).
+        canvas.drawLine(localRotX, localStemY0, localRotX, localRotY, eraserPrecisionCursorPaint);
+        float rotR = 11.0f * density;
+        canvas.drawCircle(localRotX, localRotY, rotR, lassoHandleFillPaint);
+        canvas.drawCircle(localRotX, localRotY, rotR, eraserPrecisionCursorPaint);
+        float arcR = 5.2f * density;
+        rotateArcScratch.set(localRotX - arcR, localRotY - arcR, localRotX + arcR, localRotY + arcR);
+        canvas.drawArc(rotateArcScratch, -40f, 275f, false, rotateHandleIconPaint);
+        canvas.restore();
+
+        // Píldora de ángulo exacto en grados mientras el usuario gira la selección.
+        if (lassoInteraction == LASSO_ROTATING) {
+            int degNorm = Math.round(rotDeg) % 360;
+            if (degNorm > 180) degNorm -= 360;
+            if (degNorm < -180) degNorm += 360;
+            String degText = degNorm + "°";
+            float bx = Math.max(44f * density, Math.min(getWidth() - 44f * density, rotateHandleScreenX));
+            float by = Math.max(safeTop + 62f * density, rotateHandleScreenY - 26f * density);
+            float bw = 24f * density;
+            float bh = 12f * density;
+            rotateArcScratch.set(bx - bw, by - bh, bx + bw, by + bh);
+            canvas.drawRoundRect(rotateArcScratch, bh, bh, rotateBadgeBgPaint);
+            canvas.drawRoundRect(rotateArcScratch, bh, bh, eraserPrecisionCursorPaint);
+            canvas.drawText(degText, bx, by + 4f * density, rotateBadgeTextPaint);
         }
     }
 

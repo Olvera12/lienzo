@@ -90,6 +90,7 @@ public final class CanvasWorkspaceView extends FrameLayout {
     private final VectorIcons.IconView btnRedo;
     private final TextView btnPages;
     private final VectorIcons.IconView btnPaper;
+    private final VectorIcons.IconView btnEyedropper;
     private final VectorIcons.IconView btnSmartShapes;
     private final VectorIcons.IconView btnVoice;
     private final VectorIcons.IconView btnFingerLock;
@@ -101,6 +102,7 @@ public final class CanvasWorkspaceView extends FrameLayout {
     private final LinearLayout eyedropperBar;
     private final TextView btnLassoMirror;
     private boolean dismissingSaoTouch;
+    private boolean dismissingOverlayTouch;
     private final TextView btnLassoEditText;
     private final LinearLayout voicePanel;
     private final EditText voiceEditText;
@@ -190,6 +192,7 @@ public final class CanvasWorkspaceView extends FrameLayout {
             @Override
             public void onEyedropperStateChanged(boolean active) {
                 eyedropperBar.setVisibility(active ? VISIBLE : GONE);
+                refreshHud();
             }
         });
         addView(canvasView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -246,6 +249,19 @@ public final class CanvasWorkspaceView extends FrameLayout {
         btnPaper.setContentDescription(context.getString(R.string.hud_template));
         btnPaper.setOnClickListener(v -> showPaperThemeDialog());
         rightGroup.addView(btnPaper);
+
+        // Gotero en la barra superior justo al lado de opciones de hojas.
+        this.btnEyedropper = VectorIcons.makeIconButton(context, VectorIcons.Icon.EYEDROPPER,
+                HUD_CHIP_BG, HUD_CHIP_BORDER, 0xFFFFFBF6, 40, 14, density);
+        btnEyedropper.setContentDescription(context.getString(R.string.color_eyedropper));
+        btnEyedropper.setOnClickListener(v -> {
+            if (canvasView.isEyedropperActive()) {
+                canvasView.cancelEyedropperMode();
+            } else {
+                canvasView.startEyedropperMode();
+            }
+        });
+        rightGroup.addView(btnEyedropper, iconChipMargins(6));
 
         this.btnSmartShapes = VectorIcons.makeIconButton(context, VectorIcons.Icon.SHAPES,
                 HUD_CHIP_BG, HUD_CHIP_BORDER, 0xFFD5CFC6, 40, 14, density);
@@ -620,16 +636,43 @@ public final class CanvasWorkspaceView extends FrameLayout {
     public boolean dispatchTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            float ex = event.getX();
+            float ey = event.getY();
             dismissingSaoTouch = canvasView.dismissSaoAtOutsidePoint(
-                    event.getX() - canvasView.getLeft(), event.getY() - canvasView.getTop());
+                    ex - canvasView.getLeft(), ey - canvasView.getTop());
+            dismissingOverlayTouch = false;
+            if (!dismissingSaoTouch) {
+                // Si el panel de páginas está abierto y el usuario toca fuera de él, cerrarlo sin pintar la hoja.
+                if (pageRailVisible && !isPointInsideChild(pageRailContainer, ex, ey)
+                        && !isPointInsideChild(btnPages, ex, ey)) {
+                    setPageRailVisible(false);
+                    dismissingOverlayTouch = true;
+                } else if (voicePanel.getVisibility() == VISIBLE && !isPointInsideChild(voicePanel, ex, ey)) {
+                    closeVoiceComposer();
+                    dismissingOverlayTouch = true;
+                }
+            }
         }
-        if (dismissingSaoTouch) {
+        if (dismissingSaoTouch || dismissingOverlayTouch) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 dismissingSaoTouch = false;
+                dismissingOverlayTouch = false;
             }
             return true;
         }
         return super.dispatchTouchEvent(event);
+    }
+
+    /** Verifica si una coordenada del workspace cae dentro de los límites visibles de una vista hija. */
+    private boolean isPointInsideChild(View child, float wsX, float wsY) {
+        if (child == null || child.getVisibility() != VISIBLE) return false;
+        int[] wsLoc = new int[2];
+        int[] chLoc = new int[2];
+        getLocationOnScreen(wsLoc);
+        child.getLocationOnScreen(chLoc);
+        float relX = (wsLoc[0] + wsX) - chLoc[0];
+        float relY = (wsLoc[1] + wsY) - chLoc[1];
+        return relX >= 0f && relX <= child.getWidth() && relY >= 0f && relY <= child.getHeight();
     }
 
     public boolean handleBackPress() {
@@ -839,6 +882,7 @@ public final class CanvasWorkspaceView extends FrameLayout {
         dialog.setOnDismissListener(d -> {
             uiHandler.removeCallbacks(zuiTimeout);
             stylusBridge.setCalibrationListener(null);
+            canvasView.suppressTouchBriefly(220L);
         });
         dialog.show();
     }
@@ -869,6 +913,13 @@ public final class CanvasWorkspaceView extends FrameLayout {
 
         int totalPages = (notebook != null) ? Math.max(1, notebook.pageOrder.size()) : 1;
         btnPages.setText(getContext().getString(R.string.hud_pages_fmt, currentPageIndex + 1, totalPages));
+
+        boolean eyeOn = canvasView.isEyedropperActive();
+        btnEyedropper.setTintColor(eyeOn ? 0xFFFFFBF6 : 0xFFE5DDD2);
+        btnEyedropper.setBackground(makeRoundedSurface(
+                eyeOn ? HUD_LOCK_ON_BG : HUD_CHIP_BG,
+                eyeOn ? HUD_LOCK_ON_BORDER : HUD_CHIP_BORDER,
+                14));
 
         boolean shapes = canvasView.isSmartShapesEnabled();
         btnSmartShapes.setContentDescription(getContext().getString(shapes ? R.string.hud_shapes_on : R.string.hud_shapes_off));
@@ -1004,12 +1055,14 @@ public final class CanvasWorkspaceView extends FrameLayout {
 
     private void confirmDeletePage(int pageIndex) {
         Context ctx = getContext();
-        new AlertDialog.Builder(ctx, android.R.style.Theme_Material_Dialog_Alert)
+        AlertDialog dlg = new AlertDialog.Builder(ctx, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle(R.string.dialog_delete_page_title)
                 .setMessage(ctx.getString(R.string.dialog_delete_page_msg, pageIndex + 1))
                 .setNegativeButton(R.string.action_cancel, null)
                 .setPositiveButton(R.string.action_delete, (d, w) -> host.onDeletePage(pageIndex))
-                .show();
+                .create();
+        dlg.setOnDismissListener(d -> canvasView.suppressTouchBriefly(220L));
+        dlg.show();
     }
 
     private void showPaperThemeDialog() {
@@ -1100,11 +1153,13 @@ public final class CanvasWorkspaceView extends FrameLayout {
         }
         root.addView(themeRow);
 
-        new AlertDialog.Builder(ctx, android.R.style.Theme_Material_Dialog_Alert)
+        AlertDialog dlg = new AlertDialog.Builder(ctx, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle(R.string.template_dialog_title)
                 .setView(root)
                 .setPositiveButton(R.string.action_close, null)
-                .show();
+                .create();
+        dlg.setOnDismissListener(d -> canvasView.suppressTouchBriefly(220L));
+        dlg.show();
     }
 
     /** Abre el selector de color libre HSV + colores guardados (Fase 4). */
@@ -1120,6 +1175,11 @@ public final class CanvasWorkspaceView extends FrameLayout {
                     public void onRequestEyedropper() {
                         canvasView.startEyedropperMode();
                     }
+
+                    @Override
+                    public void onDismissed() {
+                        canvasView.suppressTouchBriefly(220L);
+                    }
                 });
     }
 
@@ -1129,8 +1189,6 @@ public final class CanvasWorkspaceView extends FrameLayout {
         if (canvasView.canPasteSelection()) {
             menu.getMenu().add(0, 13, 0, R.string.lasso_paste);
         }
-        menu.getMenu().add(0, 14, 0, R.string.menu_custom_color);
-        menu.getMenu().add(0, 15, 0, R.string.menu_eyedropper);
         menu.getMenu().add(0, 1, 1, R.string.menu_export_png);
         menu.getMenu().add(0, 2, 2, R.string.menu_export_pdf);
         menu.getMenu().add(0, 3, 3, R.string.menu_backup_notebook);
@@ -1142,13 +1200,13 @@ public final class CanvasWorkspaceView extends FrameLayout {
                 ? R.string.menu_two_finger_sao_on : R.string.menu_two_finger_sao_off);
         menu.getMenu().add(0, 7, 8, R.string.menu_pen_calibrator);
         menu.getMenu().add(0, 10, 9, R.string.menu_use_page_as_cover);
-        menu.getMenu().add(0, 11, 10, R.string.menu_language_switch);
-        menu.getMenu().add(0, 12, 11, R.string.menu_show_guide);
+        menu.getMenu().add(0, 12, 10, R.string.menu_show_guide);
         PageModel p = canvasView.getPage();
         if (p != null && p.backgroundTintArgb != 0) {
-            menu.getMenu().add(0, 9, 12, R.string.menu_clear_bg_tint);
+            menu.getMenu().add(0, 9, 11, R.string.menu_clear_bg_tint);
         }
 
+        menu.setOnDismissListener(m -> canvasView.suppressTouchBriefly(220L));
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1: showExportDialog(false); return true;
@@ -1169,20 +1227,11 @@ public final class CanvasWorkspaceView extends FrameLayout {
                 case 10:
                     host.onSaveDrawnCoverNow();
                     return true;
-                case 11:
-                    host.onToggleLanguage();
-                    return true;
                 case 12:
                     host.onOpenGuide();
                     return true;
                 case 13:
                     canvasView.pasteSelection();
-                    return true;
-                case 14:
-                    openCustomColorPicker();
-                    return true;
-                case 15:
-                    canvasView.startEyedropperMode();
                     return true;
                 default: return false;
             }
@@ -1223,7 +1272,7 @@ public final class CanvasWorkspaceView extends FrameLayout {
         cbLight.setChecked(isPdf);
         box.addView(cbLight);
 
-        new AlertDialog.Builder(ctx, android.R.style.Theme_Material_Dialog_Alert)
+        AlertDialog dlg = new AlertDialog.Builder(ctx, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle(ctx.getString(R.string.export_dialog_title, isPdf ? "PDF" : "PNG"))
                 .setView(box)
                 .setNegativeButton(R.string.action_cancel, null)
@@ -1231,7 +1280,9 @@ public final class CanvasWorkspaceView extends FrameLayout {
                         (d, w) -> host.onRequestExport(
                         new CanvasExporter.Options(isPdf, scopeGroup.getCheckedRadioButtonId() == rbView.getId(),
                                 cbTemplate.isChecked(), cbLight.isChecked())))
-                .show();
+                .create();
+        dlg.setOnDismissListener(d -> canvasView.suppressTouchBriefly(220L));
+        dlg.show();
     }
 
     // ---- Píldora flotante / incrustada arriba (1 toque = SAO siguiendo pluma, flick = Borrador, arrastrar = 4 esquinas o barra) ----

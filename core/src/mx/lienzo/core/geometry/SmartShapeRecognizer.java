@@ -28,6 +28,7 @@ public final class SmartShapeRecognizer {
         NONE,
         LINE,
         ARROW,
+        POLYLINE,
         TRIANGLE,
         RECTANGLE,
         ELLIPSE
@@ -114,7 +115,7 @@ public final class SmartShapeRecognizer {
         double rClose = dEnd / totalLen;
         float medP = computeMedianPressure(raw);
 
-        // 2. Rama Abierta: Línea recta o Flecha.
+        // 2. Rama Abierta: Línea recta, Flecha o Polilínea con esquinas (┐, ┘, L, U, Z, escalones).
         // Permitir hasta rClose <= 0.30 para figuras cerradas a mano que se quedaron un poco abiertas o pasadas.
         if (rClose > 0.30 && dEnd > Math.max(20.0, 0.25 * diag)) {
             Result line = tryRecognizeLine(raw, qx, qy, totalLen, dEnd, medP);
@@ -124,6 +125,10 @@ public final class SmartShapeRecognizer {
             Result arrow = tryRecognizeArrow(raw, qx, qy, medP);
             if (arrow.recognized()) {
                 return arrow;
+            }
+            Result poly = tryRecognizeOpenPolyline(raw, qx, qy, totalLen, diag, medP);
+            if (poly.recognized()) {
+                return poly;
             }
             return Result.NONE;
         }
@@ -139,7 +144,15 @@ public final class SmartShapeRecognizer {
         if (wBox < 12.0 || hBox < 12.0) {
             return Result.NONE;
         }
-        return tryRecognizeClosed(raw, qx, qy, diag, medP);
+        Result closed = tryRecognizeClosed(raw, qx, qy, diag, medP);
+        if (closed.recognized()) {
+            return closed;
+        }
+        // Si no encajó como figura cerrada pero es un trazo abierto en U/marco casi tocándose, probar polilínea.
+        if (rClose > 0.14) {
+            return tryRecognizeOpenPolyline(raw, qx, qy, totalLen, diag, medP);
+        }
+        return Result.NONE;
     }
 
     /**
@@ -164,6 +177,119 @@ public final class SmartShapeRecognizer {
             return bestIdx + 1;
         }
         return n;
+    }
+
+    /**
+     * Reconoce y endereza trazos abiertos compuestos por 2 a 5 segmentos rectos con esquinas
+     * (por ejemplo: ┐, ┘, L, U, Z, escalones o marcos parciales) dibujados sin despegar la pluma.
+     * Rechaza curvas continuas suaves y garabatos/escritura en zigzag.
+     */
+    private static Result tryRecognizeOpenPolyline(Stroke raw, double[] qx, double[] qy,
+                                                   double totalLen, double diag, float medP) {
+        double eps = Math.max(6.0, 0.052 * diag);
+        double[][] simp = PolygonGeometry.simplifyRdp(qx, qy, RESAMPLE_N, eps);
+        double[] vx = simp[0];
+        double[] vy = simp[1];
+        int vn = vx.length;
+        if (vn < 3 || vn > 7) {
+            return Result.NONE;
+        }
+
+        // Fusionar vértices intermedios casi colineales (giro menor a 22°).
+        List<Double> fx = new ArrayList<>(vn);
+        List<Double> fy = new ArrayList<>(vn);
+        fx.add(vx[0]);
+        fy.add(vy[0]);
+        for (int i = 1; i < vn - 1; i++) {
+            double ax = fx.get(fx.size() - 1), ay = fy.get(fy.size() - 1);
+            double bx = vx[i], by = vy[i];
+            double cx = vx[i + 1], cy = vy[i + 1];
+            double l1 = Math.hypot(bx - ax, by - ay);
+            double l2 = Math.hypot(cx - bx, cy - by);
+            if (l1 < 8.0 || l2 < 8.0) continue;
+            double dot = ((bx - ax) * (cx - bx) + (by - ay) * (cy - by)) / (l1 * l2);
+            // Mantener el vértice solo si existe un quiebre claro (>= 22° -> cos <= 0.927).
+            if (dot <= 0.927) {
+                fx.add(bx);
+                fy.add(by);
+            }
+        }
+        fx.add(vx[vn - 1]);
+        fy.add(vy[vn - 1]);
+
+        int m = fx.size();
+        // Exigir entre 2 y 5 segmentos rectos claros (3..6 vértices).
+        if (m < 3 || m > 6) {
+            return Result.NONE;
+        }
+
+        double[] px = new double[m];
+        double[] py = new double[m];
+        for (int i = 0; i < m; i++) {
+            px[i] = fx.get(i);
+            py[i] = fy.get(i);
+        }
+
+        // Validar longitud mínima de cada segmento y evitar giros de retroceso extremo (> 158°).
+        double minSeg = Math.max(14.0, 0.11 * totalLen);
+        double polyLen = 0.0;
+        for (int i = 0; i < m - 1; i++) {
+            double segLen = Math.hypot(px[i + 1] - px[i], py[i + 1] - py[i]);
+            if (segLen < minSeg) {
+                return Result.NONE;
+            }
+            polyLen += segLen;
+        }
+        if (polyLen < totalLen * 0.84) {
+            return Result.NONE;
+        }
+        for (int i = 1; i < m - 1; i++) {
+            double v1x = px[i] - px[i - 1], v1y = py[i] - py[i - 1];
+            double v2x = px[i + 1] - px[i], v2y = py[i + 1] - py[i];
+            double l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+            double dot = (v1x * v2x + v1y * v2y) / Math.max(1e-6, l1 * l2);
+            // Rechazar retrocesos agudos casi 180° (zigzags de escritura) y curvas muy planas.
+            if (dot < -0.92 || dot > 0.90) {
+                return Result.NONE;
+            }
+        }
+
+        // Verificar que los puntos originales sigan de cerca a los segmentos rectos propuestos.
+        double maxErr = 0.0;
+        double sumSq = 0.0;
+        for (int i = 0; i < RESAMPLE_N; i++) {
+            double bestSq = Double.POSITIVE_INFINITY;
+            for (int e = 0; e < m - 1; e++) {
+                double dSq = StrokeHitTest.pointToSegmentDistSq(qx[i], qy[i], px[e], py[e], px[e + 1], py[e + 1]);
+                if (dSq < bestSq) bestSq = dSq;
+            }
+            double d = Math.sqrt(bestSq);
+            if (d > maxErr) maxErr = d;
+            sumSq += bestSq;
+        }
+        double rms = Math.sqrt(sumSq / RESAMPLE_N);
+        if (maxErr > Math.max(9.5, 0.075 * diag) || rms > Math.max(4.6, 0.038 * diag)) {
+            return Result.NONE;
+        }
+
+        // Encajar cada segmento cercano a horizontal o vertical (±8.5°) preservando conectividad de esquinas.
+        double[] sx = new double[m];
+        double[] sy = new double[m];
+        sx[0] = px[0];
+        sy[0] = py[0];
+        double orthoTol = Math.toRadians(8.5);
+        for (int e = 0; e < m - 1; e++) {
+            double dx = px[e + 1] - px[e];
+            double dy = py[e + 1] - py[e];
+            double len = Math.hypot(dx, dy);
+            double ang = Math.atan2(dy, dx);
+            double snapped = snapAngleToRightAngles(ang, orthoTol);
+            sx[e + 1] = sx[e] + Math.cos(snapped) * len;
+            sy[e + 1] = sy[e] + Math.sin(snapped) * len;
+        }
+
+        Stroke polyStroke = buildSharpPolygonStroke(raw, sx, sy, false, medP);
+        return new Result(ShapeKind.POLYLINE, Collections.singletonList(polyStroke), false);
     }
 
     private static Result tryRecognizeLine(Stroke raw, double[] qx, double[] qy,

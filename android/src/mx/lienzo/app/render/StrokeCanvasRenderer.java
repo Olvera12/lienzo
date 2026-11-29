@@ -57,6 +57,7 @@ public final class StrokeCanvasRenderer {
         public final double scale;
         public final double tx;
         public final double ty;
+        public final float rotationDeg;
 
         public SelectionPreview(
                 Set<UUID> strokeIds,
@@ -66,7 +67,8 @@ public final class StrokeCanvasRenderer {
                 double anchorY,
                 double scale,
                 double tx,
-                double ty) {
+                double ty,
+                float rotationDeg) {
             this.strokeIds = strokeIds;
             this.fillIds = fillIds;
             this.textBoxIds = textBoxIds;
@@ -75,6 +77,7 @@ public final class StrokeCanvasRenderer {
             this.scale = scale;
             this.tx = tx;
             this.ty = ty;
+            this.rotationDeg = rotationDeg;
         }
     }
 
@@ -321,6 +324,9 @@ public final class StrokeCanvasRenderer {
 
             canvas.save();
             canvas.translate(txScreen + pivScreenX, tyScreen + pivScreenY);
+            if (Math.abs(selectionPreview.rotationDeg) > 0.01f) {
+                canvas.rotate(selectionPreview.rotationDeg);
+            }
             canvas.scale(sc, sc);
             canvas.translate(-pivScreenX, -pivScreenY);
 

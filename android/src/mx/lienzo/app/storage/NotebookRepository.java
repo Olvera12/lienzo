@@ -1,12 +1,18 @@
 package mx.lienzo.app.storage;
 
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.net.Uri;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.util.AtomicFile;
 import android.util.JsonReader;
 import android.util.JsonWriter;
@@ -61,6 +67,7 @@ public final class NotebookRepository {
 
     private static final int MAX_ZIP_ENTRIES = 256;
     private static final long MAX_ZIP_UNCOMPRESSED_BYTES = 50L * 1024L * 1024L;
+    private static final String PUBLIC_NOTES_RELATIVE_PATH = Environment.DIRECTORY_DOCUMENTS + "/Lienzo/";
 
     public static final class PageLoadResult {
         public final PageModel page;
@@ -86,6 +93,8 @@ public final class NotebookRepository {
         if (!notebooksRoot.exists()) {
             notebooksRoot.mkdirs();
         }
+        // Sincronizar en segundo plano la carpeta local visible Documentos/Lienzo/ al iniciar la app.
+        ioExecutor.submit(this::syncAllNotebooksToPublicFolderSafe);
     }
 
     /** Lista todas las libretas válidas ordenadas de más reciente a más antigua. */
@@ -165,6 +174,9 @@ public final class NotebookRepository {
             writePageMetaAtomic(nbId, secondPage);
             writePageElementsAtomic(nbId, secondPage.pageId, List.of());
         }
+        final UUID createdId = meta.notebookId;
+        final String createdTitle = meta.title;
+        ioExecutor.submit(() -> syncNotebookToPublicFolderSafe(createdId, createdTitle));
         return meta;
     }
 
@@ -368,12 +380,18 @@ public final class NotebookRepository {
     public void renameNotebook(NotebookMeta meta, String newTitle) {
         meta.title = newTitle.trim();
         meta.updatedAtMs = System.currentTimeMillis();
-        ioExecutor.submit(() -> writeManifestAtomic(meta.notebookId, meta));
+        final UUID id = meta.notebookId;
+        final String title = meta.title;
+        ioExecutor.submit(() -> {
+            writeManifestAtomic(id, meta);
+            syncNotebookToPublicFolderSafe(id, title);
+        });
     }
 
     public void deleteNotebook(UUID notebookId) {
         flushBlocking(1000L);
         deleteRecursive(notebookDir(notebookId));
+        ioExecutor.submit(() -> deleteNotebookFromPublicFolderSafe(notebookId));
     }
 
     public PageModel addPage(NotebookMeta notebook, PageModel inheritFrom) {
@@ -504,6 +522,7 @@ public final class NotebookRepository {
                 writePagePayloadAtomic(nbId, pId, payloadSnapshot);
             }
             writeManifestAtomic(nbId, nbCopy);
+            syncNotebookToPublicFolderSafe(nbId, nbCopy.title);
         });
     }
 
@@ -634,6 +653,9 @@ public final class NotebookRepository {
                 copyDirectory(staging, destDir);
             }
             writeManifestAtomic(finalId, installed);
+            final UUID importedId = finalId;
+            final String importedTitle = installed.title;
+            ioExecutor.submit(() -> syncNotebookToPublicFolderSafe(importedId, importedTitle));
             return installed;
         } finally {
             deleteRecursive(staging);
@@ -939,6 +961,129 @@ public final class NotebookRepository {
             }
         }
         target.delete();
+    }
+
+    /** Sincroniza todas las libretas existentes hacia la carpeta local pública Documentos/Lienzo/. */
+    private void syncAllNotebooksToPublicFolderSafe() {
+        try {
+            List<NotebookMeta> all = listNotebooks();
+            for (NotebookMeta nb : all) {
+                syncNotebookToPublicFolderSafe(nb.notebookId, nb.title);
+            }
+        } catch (Exception e) {
+            Log.w("LienzoStorage", "No se pudo sincronizar carpeta Documentos/Lienzo: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Guarda o actualiza la copia local portable (.lienzo) en Documentos/Lienzo/ vía MediaStore
+     * (sin permisos extra en Android 11–15), identificando la libreta de forma única por su sufijo UUID.
+     */
+    private void syncNotebookToPublicFolderSafe(UUID notebookId, String title) {
+        if (notebookId == null) return;
+        File nbDir = notebookDir(notebookId);
+        if (!nbDir.isDirectory()) return;
+
+        try {
+            ContentResolver resolver = appContext.getContentResolver();
+            Uri collection = MediaStore.Files.getContentUri("external");
+            String shortId = notebookId.toString().substring(0, 8);
+            String desiredName = sanitizePublicFileName(title) + "_" + shortId + ".lienzo";
+
+            Uri existingUri = null;
+            String existingName = null;
+            String[] projection = new String[] { MediaStore.Files.FileColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME };
+            String selection = MediaStore.MediaColumns.RELATIVE_PATH + "=? AND "
+                    + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?";
+            String[] selArgs = new String[] { PUBLIC_NOTES_RELATIVE_PATH, "%_" + shortId + ".lienzo" };
+            try (Cursor cursor = resolver.query(collection, projection, selection, selArgs, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    long rowId = cursor.getLong(0);
+                    existingName = cursor.getString(1);
+                    existingUri = ContentUris.withAppendedId(collection, rowId);
+                }
+            }
+
+            // Si cambió el título de la libreta, eliminar el archivo anterior para no dejar duplicados.
+            if (existingUri != null && existingName != null && !existingName.equals(desiredName)) {
+                resolver.delete(existingUri, null, null);
+                existingUri = null;
+            }
+
+            if (existingUri != null) {
+                try (OutputStream out = resolver.openOutputStream(existingUri, "wt")) {
+                    if (out != null) {
+                        writeNotebookZipToStream(nbDir, out);
+                    }
+                }
+                return;
+            }
+
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, desiredName);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, PUBLIC_NOTES_RELATIVE_PATH);
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+            Uri createdUri = resolver.insert(collection, values);
+            if (createdUri == null) return;
+            try {
+                try (OutputStream out = resolver.openOutputStream(createdUri, "w")) {
+                    if (out != null) {
+                        writeNotebookZipToStream(nbDir, out);
+                    }
+                }
+                ContentValues publish = new ContentValues();
+                publish.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(createdUri, publish, null, null);
+            } catch (IOException e) {
+                resolver.delete(createdUri, null, null);
+                throw e;
+            }
+        } catch (Exception e) {
+            Log.w("LienzoStorage", "Sincronización local Documentos/Lienzo omitida: " + e.getMessage());
+        }
+    }
+
+    /** Elimina la copia local en Documentos/Lienzo/ cuando el usuario borra una libreta. */
+    private void deleteNotebookFromPublicFolderSafe(UUID notebookId) {
+        if (notebookId == null) return;
+        try {
+            ContentResolver resolver = appContext.getContentResolver();
+            Uri collection = MediaStore.Files.getContentUri("external");
+            String shortId = notebookId.toString().substring(0, 8);
+            String selection = MediaStore.MediaColumns.RELATIVE_PATH + "=? AND "
+                    + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?";
+            String[] selArgs = new String[] { PUBLIC_NOTES_RELATIVE_PATH, "%_" + shortId + ".lienzo" };
+            resolver.delete(collection, selection, selArgs);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Empaqueta manifest, portada y páginas de una libreta en formato ZIP .lienzo sobre cualquier flujo. */
+    private void writeNotebookZipToStream(File nbDir, OutputStream rawOut) throws IOException {
+        try (ZipOutputStream zos = new ZipOutputStream(rawOut)) {
+            addFileIfExists(zos, new File(nbDir, "manifest.json"), "manifest.json");
+            addFileIfExists(zos, new File(nbDir, "cover.jpg"), "cover.jpg");
+            File pagesDir = new File(nbDir, "pages");
+            File[] pageFolders = pagesDir.listFiles();
+            if (pageFolders != null) {
+                for (File pFolder : pageFolders) {
+                    if (!pFolder.isDirectory() || tryParseUuid(pFolder.getName()) == null) continue;
+                    String prefix = "pages/" + pFolder.getName() + "/";
+                    addFileIfExists(zos, new File(pFolder, "meta.json"), prefix + "meta.json");
+                    addFileIfExists(zos, new File(pFolder, "elements.bin"), prefix + "elements.bin");
+                }
+            }
+        }
+    }
+
+    private static String sanitizePublicFileName(String rawTitle) {
+        String base = (rawTitle == null || rawTitle.trim().isEmpty()) ? "Libreta" : rawTitle.trim();
+        // Evitar caracteres inválidos y puntos iniciales (en Android un nombre que inicia con '.' queda oculto).
+        String cleaned = base.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]+", "_").replaceAll("^\\.+", "").trim();
+        if (cleaned.isEmpty()) cleaned = "Libreta";
+        return cleaned.length() > 42 ? cleaned.substring(0, 42) : cleaned;
     }
 
     private static UUID tryParseUuid(String s) {

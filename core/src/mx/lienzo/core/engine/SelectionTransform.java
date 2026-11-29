@@ -115,6 +115,54 @@ public final class SelectionTransform {
                 axisX + (axisX - src.originX), src.originY, mirrorOffsets(src.dx), src.dy.clone());
     }
 
+    /** Rota un Stroke alrededor de (anchorX, anchorY) por angleRad radianes, generando nuevo UUID. */
+    public static Stroke rotateStroke(Stroke src, double anchorX, double anchorY, double angleRad) {
+        double cos = Math.cos(angleRad);
+        double sin = Math.sin(angleRad);
+        double oxRel = src.originX - anchorX;
+        double oyRel = src.originY - anchorY;
+        double newOx = anchorX + (oxRel * cos - oyRel * sin);
+        double newOy = anchorY + (oxRel * sin + oyRel * cos);
+        int n = src.pointCount();
+        float[] ndx = new float[n];
+        float[] ndy = new float[n];
+        for (int i = 0; i < n; i++) {
+            double rx = src.dx[i];
+            double ry = src.dy[i];
+            ndx[i] = (float) (rx * cos - ry * sin);
+            ndy[i] = (float) (rx * sin + ry * cos);
+        }
+        return new Stroke(UUID.randomUUID(), src.tool, src.color, src.baseWidthPt, src.opacity,
+                newOx, newOy, ndx, ndy, src.pressure.clone(), src.dtMs.clone(), src.createdAtMs);
+    }
+
+    /** Rota un FillRegion alrededor de (anchorX, anchorY) por angleRad radianes, generando nuevo UUID. */
+    public static FillRegion rotateFill(FillRegion src, double anchorX, double anchorY, double angleRad) {
+        double cos = Math.cos(angleRad);
+        double sin = Math.sin(angleRad);
+        double oxRel = src.originX - anchorX;
+        double oyRel = src.originY - anchorY;
+        double newOx = anchorX + (oxRel * cos - oyRel * sin);
+        double newOy = anchorY + (oxRel * sin + oyRel * cos);
+        int n = src.vertexCount();
+        float[] ndx = new float[n];
+        float[] ndy = new float[n];
+        for (int i = 0; i < n; i++) {
+            double rx = src.dx[i];
+            double ry = src.dy[i];
+            ndx[i] = (float) (rx * cos - ry * sin);
+            ndy[i] = (float) (rx * sin + ry * cos);
+        }
+        return new FillRegion(UUID.randomUUID(), src.color, src.opacity, src.createdAtMs, newOx, newOy, ndx, ndy);
+    }
+
+    /** Encaja suavemente el ángulo a múltiplos de 90° cuando está dentro de la tolerancia tolRad. */
+    public static double snapRightAngle(double angleRad, double tolRad) {
+        double step = Math.PI * 0.5;
+        double nearest = Math.round(angleRad / step) * step;
+        return (Math.abs(angleRad - nearest) <= tolRad) ? nearest : angleRad;
+    }
+
     private static float[] mirrorOffsets(float[] offsets) {
         float[] mirrored = new float[offsets.length];
         for (int i = 0; i < offsets.length; i++) {

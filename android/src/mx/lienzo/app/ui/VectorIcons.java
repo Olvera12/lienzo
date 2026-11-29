@@ -42,7 +42,8 @@ public final class VectorIcons {
         GUIDE,
         SEARCH,
         LIBRARY,
-        CLOCK
+        CLOCK,
+        EYEDROPPER
     }
 
     private VectorIcons() {
@@ -357,6 +358,26 @@ public final class VectorIcons {
                 canvas.drawLine(cx, cy, cx, cy - s * 0.38f, stroke);
                 canvas.drawLine(cx, cy, cx + s * 0.32f, cy + s * 0.18f, stroke);
                 break;
+
+            case EYEDROPPER: {
+                // Gotero vectorial minimalista en diagonal (bulbo arriba-der, punta abajo-izq).
+                int saved = canvas.save();
+                canvas.rotate(45f, cx, cy);
+                // Bulbo superior redondeado.
+                rect.set(cx - s * 0.24f, cy - s * 0.86f, cx + s * 0.24f, cy - s * 0.34f);
+                canvas.drawRoundRect(rect, s * 0.22f, s * 0.22f, fill);
+                // Collarín transversal del gotero.
+                canvas.drawLine(cx - s * 0.36f, cy - s * 0.32f, cx + s * 0.36f, cy - s * 0.32f, stroke);
+                // Tubo y punta fina.
+                path.moveTo(cx - s * 0.20f, cy - s * 0.30f);
+                path.lineTo(cx - s * 0.20f, cy + s * 0.42f);
+                path.lineTo(cx, cy + s * 0.86f);
+                path.lineTo(cx + s * 0.20f, cy + s * 0.42f);
+                path.lineTo(cx + s * 0.20f, cy - s * 0.30f);
+                canvas.drawPath(path, stroke);
+                canvas.restoreToCount(saved);
+                break;
+            }
         }
     }
 

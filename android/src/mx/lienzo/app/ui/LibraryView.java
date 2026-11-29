@@ -76,7 +76,6 @@ public final class LibraryView extends FrameLayout {
     private final LinearLayout mainPane;
     private final LinearLayout compactActions;
     private final TextView mainHeading;
-    private final TextView mainSubheading;
     private final LinearLayout shelfContainer;
     private final TextView emptyHint;
 
@@ -219,12 +218,6 @@ public final class LibraryView extends FrameLayout {
         mainHeading.setTextSize(24f);
         mainHeading.setTypeface(Typeface.DEFAULT_BOLD);
         titleCol.addView(mainHeading);
-
-        this.mainSubheading = new TextView(context);
-        mainSubheading.setText(R.string.library_subtitle);
-        mainSubheading.setTextColor(0xFF9C968C);
-        mainSubheading.setTextSize(12.5f);
-        titleCol.addView(mainSubheading);
 
         header.addView(titleCol, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 

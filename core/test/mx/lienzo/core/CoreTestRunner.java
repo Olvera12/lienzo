@@ -65,6 +65,7 @@ public final class CoreTestRunner {
         testThickStrokeRoundJoinsAndStraightLineCollinearity();
         testOvershotSquareSmartShapeAndTemplateSpacing();
         testColorDropSealedSmartShapesOvershootAndOpenShapeRejection();
+        testOpenPolylineSmartShapesAndLassoRotation();
 
         System.out.println("CoreTestRunner OK: " + passed + " pruebas aprobadas sin fallos.");
     }
@@ -902,6 +903,48 @@ public final class CoreTestRunner {
                 List.of(hTop, hBot, vLeft, vRight), 65.0, 40.0, 400.0, red, 0.92f);
         assertTrue(tJointFill.kind == ContourFillDetector.Kind.CLOSED_POLYGON && tJointFill.fillRegion != null,
                 "Figura multi-trazo sellada con uniones en T debe rellenarse correctamente");
+        passed++;
+    }
+
+    private static void testOpenPolylineSmartShapesAndLassoRotation() {
+        // 1. Trazo abierto en esquina '┐' (horizontal a la derecha + vertical hacia abajo) -> POLYLINE recta.
+        LiveStrokeBuffer buf = new LiveStrokeBuffer();
+        buf.begin(Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 3.0f, 1.0f, 0, 0, 0.65f, 0L);
+        long t = 0L;
+        for (int i = 1; i <= 12; i++) {
+            buf.appendSample(i * 10.0, Math.sin(i * 0.4) * 1.4, 0.65f, t += 10L);
+        }
+        for (int i = 1; i <= 12; i++) {
+            buf.appendSample(120.0 + Math.cos(i * 0.4) * 1.4, i * 10.0, 0.65f, t += 10L);
+        }
+        SmartShapeRecognizer.Result cornerRes = SmartShapeRecognizer.recognize(buf.sealToStroke());
+        assertTrue(cornerRes.kind == SmartShapeRecognizer.ShapeKind.POLYLINE && !cornerRes.isClosed,
+                "Esquina abierta '┐' debe enderezarse como POLYLINE (obtenido=" + cornerRes.kind + ")");
+
+        // 2. Forma abierta '┘' con escalón (3 segmentos) -> POLYLINE recta.
+        buf.begin(Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 3.0f, 1.0f, 0, 100, 0.65f, 0L);
+        t = 0L;
+        for (int i = 1; i <= 10; i++) buf.appendSample(i * 10.0, 100.0, 0.65f, t += 10L);
+        for (int i = 1; i <= 10; i++) buf.appendSample(100.0, 100.0 - i * 8.0, 0.65f, t += 10L);
+        for (int i = 1; i <= 10; i++) buf.appendSample(100.0 + i * 10.0, 20.0, 0.65f, t += 10L);
+        SmartShapeRecognizer.Result stepRes = SmartShapeRecognizer.recognize(buf.sealToStroke());
+        assertTrue(stepRes.kind == SmartShapeRecognizer.ShapeKind.POLYLINE && !stepRes.isClosed,
+                "Escalón abierto de 3 segmentos debe reconocerse como POLYLINE (obtenido=" + stepRes.kind + ")");
+
+        // 3. Rotación de Stroke y FillRegion 90° horarios alrededor del origen (0,0): (100,0) -> (0,100).
+        Stroke horiz = new Stroke(UUID.randomUUID(), Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 3.0f, 1.0f,
+                0, 0, new float[] { 0f, 100f }, new float[] { 0f, 0f }, new float[] { 0.6f, 0.6f }, new int[] { 0, 10 }, 1L);
+        Stroke rot90 = SelectionTransform.rotateStroke(horiz, 0.0, 0.0, Math.PI * 0.5);
+        assertEq(0.0, rot90.originX + rot90.dx[1], 1e-2, "Rotación 90° X");
+        assertEq(100.0, rot90.originY + rot90.dy[1], 1e-2, "Rotación 90° Y");
+        assertTrue(!rot90.id.equals(horiz.id), "Rotación genera nuevo UUID");
+
+        FillRegion tri = new FillRegion(UUID.randomUUID(), ColorToken.literal(0xFFC84B35), 0.9f, 2L,
+                0, 0, new float[] { 0f, 60f, 0f }, new float[] { 0f, 0f, 30f });
+        FillRegion rotFill = SelectionTransform.rotateFill(tri, 0.0, 0.0, Math.PI * 0.5);
+        assertEq(0.0, rotFill.originX + rotFill.dx[1], 1e-2, "Rotación 90° de relleno X");
+        assertEq(60.0, rotFill.originY + rotFill.dy[1], 1e-2, "Rotación 90° de relleno Y");
+        assertEq(-30.0, rotFill.originX + rotFill.dx[2], 1e-2, "Rotación 90° vértice 2 X");
         passed++;
     }
 
