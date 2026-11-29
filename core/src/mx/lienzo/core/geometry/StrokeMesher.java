@@ -132,8 +132,25 @@ public final class StrokeMesher {
             float rawY = dy[i];
             float rawP = clampPressure(pressure[i]);
 
-            // El último punto se ancla con más peso para que el final del trazo no se quede corto.
-            float alphaPos = (i == pointCount - 1) ? 0.85f : FILTER_ALPHA_POS;
+            // Preservar esquinas geométricas y cierres exactos (evita redondear cuadrados/triángulos
+            // y elimina el hueco al cerrar polígonos de Smart Shapes).
+            float alphaPos = FILTER_ALPHA_POS;
+            if (i == pointCount - 1) {
+                alphaPos = 1.0f;
+            } else {
+                float p1x = rawX - dx[i - 1];
+                float p1y = rawY - dy[i - 1];
+                float p2x = dx[i + 1] - rawX;
+                float p2y = dy[i + 1] - rawY;
+                float l1 = (float) Math.hypot(p1x, p1y);
+                float l2 = (float) Math.hypot(p2x, p2y);
+                if (l1 > 1e-3f && l2 > 1e-3f) {
+                    float rawDot = (p1x * p2x + p1y * p2y) / (l1 * l2);
+                    if (rawDot < 0.55f || l1 > Math.max(8.0f, baseWidthPt * 3.5f)) {
+                        alphaPos = 1.0f;
+                    }
+                }
+            }
             float nextX = fx + alphaPos * (rawX - fx);
             float nextY = fy + alphaPos * (rawY - fy);
             float nextP = fp + FILTER_ALPHA_PRESSURE * (rawP - fp);

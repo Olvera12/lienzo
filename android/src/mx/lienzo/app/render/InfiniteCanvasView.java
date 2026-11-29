@@ -76,11 +76,10 @@ public final class InfiniteCanvasView extends View {
     private static final long AUTOSAVE_DEBOUNCE_MS = 1500L;
     private static final int AUTOSAVE_COMMAND_BATCH = 15;
 
-    // Tiempos calibrados de gestos sin colisión (Fase 2: umbral SAO > 720 ms y tolerancia estricta anti-accidental).
-    private static final long PEN_HOLD_BUZZ_MS = 650L;
-    private static final long PEN_HOLD_OPEN_MS = 980L;
-    private static final float PEN_HOLD_SLOP_DP = 5.5f;
-    private static final float PEN_HOLD_MAX_PATH_DP = 9.5f;
+    // Tiempos calibrados de gestos sin colisión (ver Matriz de Arbitraje en lienzoapp-v1.1.md).
+    private static final long PEN_HOLD_BUZZ_MS = 450L;
+    private static final long PEN_HOLD_OPEN_MS = 720L;
+    private static final float PEN_HOLD_SLOP_DP = 12.0f;
     private static final long SHAPE_HOLD_MS = 520L;
     private static final long FILL_WARN_MS = 1200L;
     private static final long FILL_COMMIT_MS = 2000L;
@@ -153,8 +152,6 @@ public final class InfiniteCanvasView extends View {
     private boolean consumeRestOfStylusPress = false;
     private int penHoldPointerId = -1;
     private float penHoldX, penHoldY;
-    private float penHoldLastX, penHoldLastY;
-    private float penHoldPathPx = 0f;
     private long penHoldDownMs = 0L;
     private long penHoldBuzzStartMs = 0L;
     private final Runnable penHoldBuzzRunnable;
@@ -474,9 +471,6 @@ public final class InfiniteCanvasView extends View {
                 } else if (liveBuffer.isActive()) {
                     if (!shapeSnappedThisStroke) {
                         liveBuffer.appendSample(wx, wy, pressure, timeMs);
-                        if (liveBuffer.computeArcLength() > 4.0) {
-                            stylusBridge.setStylusActivelyDrawing(true);
-                        }
                     }
                     // Reiniciar temporizador de pausa (Smart Shapes 520 ms / Relleno cerrado 2.0 s) si la punta se mueve.
                     if (Math.hypot(x - pauseAnchorScreenX, y - pauseAnchorScreenY) > PAUSE_SLOP_DP * density) {
@@ -496,7 +490,6 @@ public final class InfiniteCanvasView extends View {
             @Override
             public void onStrokeEnd() {
                 hasPredictedTip = false;
-                stylusBridge.setStylusActivelyDrawing(false);
                 cancelShapeAndFillTimers();
                 if (page == null) return;
 
@@ -549,7 +542,6 @@ public final class InfiniteCanvasView extends View {
 
             @Override
             public void onStrokeCancel() {
-                stylusBridge.setStylusActivelyDrawing(false);
                 cancelShapeAndFillTimers();
                 abortProvisionalInk();
                 invalidate();
@@ -883,6 +875,10 @@ public final class InfiniteCanvasView extends View {
         return false;
     }
 
+    public boolean dismissSaoAtOutsidePoint(float x, float y) {
+        return !saoOverlay.isPointInside(x, y) && closeSaoIfOpen();
+    }
+
     public boolean isFingerLockEnabled() {
         return arbiter.isFingerLockEnabled();
     }
@@ -956,6 +952,63 @@ public final class InfiniteCanvasView extends View {
 
     public boolean hasActiveSelection() {
         return activeSelection != null && !activeSelection.isEmpty();
+    }
+
+    public boolean hasSelectedDrawing() {
+        return activeSelection != null
+                && (!activeSelection.strokeIds.isEmpty() || !activeSelection.fillIds.isEmpty());
+    }
+
+    public void mirrorActiveDrawing() {
+        if (page == null || !hasSelectedDrawing()) return;
+        abortLiveLassoInteraction();
+        Rect2D drawingBounds = activeSelection.bounds;
+        if (!activeSelection.textBoxIds.isEmpty()) {
+            drawingBounds = Rect2D.empty();
+            for (int i = 0; i < page.strokeCount(); i++) {
+                Stroke stroke = page.getStrokeAt(i);
+                if (activeSelection.strokeIds.contains(stroke.id)) drawingBounds.unionInPlace(stroke.worldBounds);
+            }
+            for (int i = 0; i < page.fillCount(); i++) {
+                FillRegion fill = page.getFillAt(i);
+                if (activeSelection.fillIds.contains(fill.id)) drawingBounds.unionInPlace(fill.worldBounds);
+            }
+        }
+        if (drawingBounds.isEmpty()) return;
+        double axisX = drawingBounds.centerX();
+        List<CommandHistory.ReplacedStroke> strokes = new ArrayList<>();
+        List<CommandHistory.ReplacedFill> fills = new ArrayList<>();
+        Set<UUID> strokeIds = new HashSet<>();
+        Set<UUID> fillIds = new HashSet<>();
+        Rect2D bounds = Rect2D.empty();
+        for (int i = 0; i < page.strokeCount(); i++) {
+            Stroke original = page.getStrokeAt(i);
+            if (activeSelection.strokeIds.contains(original.id)) {
+                Stroke mirrored = SelectionTransform.mirrorStrokeHorizontally(original, axisX);
+                strokes.add(new CommandHistory.ReplacedStroke(i, original, mirrored));
+                strokeIds.add(mirrored.id);
+                bounds.unionInPlace(mirrored.worldBounds);
+            }
+        }
+        for (int i = 0; i < page.fillCount(); i++) {
+            FillRegion original = page.getFillAt(i);
+            if (activeSelection.fillIds.contains(original.id)) {
+                FillRegion mirrored = SelectionTransform.mirrorFillHorizontally(original, axisX);
+                fills.add(new CommandHistory.ReplacedFill(i, original, mirrored));
+                fillIds.add(mirrored.id);
+                bounds.unionInPlace(mirrored.worldBounds);
+            }
+        }
+        if (strokes.isEmpty() && fills.isEmpty()) return;
+        for (int i = 0; i < page.textBoxCount(); i++) {
+            TextBox text = page.getTextBoxAt(i);
+            if (activeSelection.textBoxIds.contains(text.id)) bounds.unionInPlace(text.worldBounds);
+        }
+        page.history.execute(page, new CommandHistory.TransformSelectionCommand(strokes, fills, List.of()));
+        activeSelection = new LassoSelector.Selection(strokeIds, fillIds, activeSelection.textBoxIds, bounds);
+        scheduleAutosave(true);
+        notifyHud();
+        invalidate();
     }
 
     public boolean copyActiveSelection() {
@@ -1297,9 +1350,6 @@ public final class InfiniteCanvasView extends View {
                 penHoldPointerId = stylusPtrId;
                 penHoldX = sx;
                 penHoldY = sy;
-                penHoldLastX = sx;
-                penHoldLastY = sy;
-                penHoldPathPx = 0f;
                 penHoldDownMs = SystemClock.uptimeMillis();
                 cancelPenHoldTimers();
                 penHoldArmed = true;
@@ -1310,12 +1360,7 @@ public final class InfiniteCanvasView extends View {
                     uiHandler.postDelayed(stationaryFillWarnRunnable, FILL_WARN_MS);
                 }
             } else if (actionMasked == MotionEvent.ACTION_MOVE && penHoldArmed && stylusPtrId == penHoldPointerId) {
-                penHoldPathPx += (float) Math.hypot(sx - penHoldLastX, sy - penHoldLastY);
-                penHoldLastX = sx;
-                penHoldLastY = sy;
-                boolean movedAway = Math.hypot(sx - penHoldX, sy - penHoldY) > PEN_HOLD_SLOP_DP * density;
-                boolean drewSmallLoop = penHoldPathPx > PEN_HOLD_MAX_PATH_DP * density;
-                if (movedAway || drewSmallLoop) {
+                if (Math.hypot(sx - penHoldX, sy - penHoldY) > PEN_HOLD_SLOP_DP * density) {
                     boolean wasBuzzedOrFillRing = penHoldBuzzed || (fillRingVisible && fillRingForStationary);
                     cancelPenHoldTimers();
                     if (wasBuzzedOrFillRing) {

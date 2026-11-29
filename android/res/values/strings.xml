@@ -117,6 +117,7 @@
     <string name="lasso_clear">Done</string>
     <string name="lasso_edit_text">Edit text</string>
     <string name="lasso_duplicate">Duplicate</string>
+    <string name="lasso_mirror">Mirror</string>
     <string name="lasso_copy">Copy</string>
     <string name="lasso_paste">Paste selection</string>
     <string name="lasso_copied">Selection copied. Open More to paste it, even in another notebook.</string>

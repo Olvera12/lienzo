@@ -98,6 +98,8 @@ public final class CanvasWorkspaceView extends FrameLayout {
     private final LinearLayout pageRailContainer;
     private final LinearLayout pageRailList;
     private final HorizontalScrollView lassoBar;
+    private final TextView btnLassoMirror;
+    private boolean dismissingSaoTouch;
     private final TextView btnLassoEditText;
     private final LinearLayout voicePanel;
     private final EditText voiceEditText;
@@ -175,6 +177,7 @@ public final class CanvasWorkspaceView extends FrameLayout {
             @Override
             public void onLassoSelectionChanged(boolean hasSelection, boolean singleTextBoxSelected) {
                 lassoBar.setVisibility(hasSelection ? VISIBLE : GONE);
+                btnLassoMirror.setVisibility(hasSelection && canvasView.hasSelectedDrawing() ? VISIBLE : GONE);
                 btnLassoEditText.setVisibility(singleTextBoxSelected ? VISIBLE : GONE);
             }
         });
@@ -339,6 +342,11 @@ public final class CanvasWorkspaceView extends FrameLayout {
             }
         });
         lassoActions.addView(btnLassoCopy, chipMargins(8));
+
+        this.btnLassoMirror = makeHudChip(context.getString(R.string.lasso_mirror));
+        btnLassoMirror.setVisibility(GONE);
+        btnLassoMirror.setOnClickListener(v -> canvasView.mirrorActiveDrawing());
+        lassoActions.addView(btnLassoMirror, chipMargins(8));
 
         TextView btnLassoDel = makeStyledChip(context.getString(R.string.lasso_delete),
                 HUD_LOCK_ON_BG, HUD_LOCK_ON_BORDER);
@@ -566,6 +574,22 @@ public final class CanvasWorkspaceView extends FrameLayout {
         voicePanel.setLayoutParams(vpLp);
 
         applyPillAnchor(profile.getPillAnchor());
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            dismissingSaoTouch = canvasView.dismissSaoAtOutsidePoint(
+                    event.getX() - canvasView.getLeft(), event.getY() - canvasView.getTop());
+        }
+        if (dismissingSaoTouch) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                dismissingSaoTouch = false;
+            }
+            return true;
+        }
+        return super.dispatchTouchEvent(event);
     }
 
     public boolean handleBackPress() {

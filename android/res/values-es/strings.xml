@@ -117,6 +117,7 @@
     <string name="lasso_clear">Listo</string>
     <string name="lasso_edit_text">Editar texto</string>
     <string name="lasso_duplicate">Duplicar</string>
+    <string name="lasso_mirror">Espejo</string>
     <string name="lasso_copy">Copiar</string>
     <string name="lasso_paste">Pegar selección</string>
     <string name="lasso_copied">Selección copiada. Abre Más para pegarla, incluso en otra libreta.</string>

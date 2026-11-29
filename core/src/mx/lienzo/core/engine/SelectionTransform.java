@@ -1,5 +1,6 @@
 package mx.lienzo.core.engine;
 
+import mx.lienzo.core.model.FillRegion;
 import mx.lienzo.core.model.Rect2D;
 import mx.lienzo.core.model.Stroke;
 
@@ -101,5 +102,24 @@ public final class SelectionTransform {
         UUID newId = (Math.abs(scale - 1.0) > 1e-4) ? UUID.randomUUID() : src.id;
         return new Stroke(newId, src.tool, src.color, newWidth, src.opacity,
                 newOx, newOy, ndx, ndy, src.pressure.clone(), src.dtMs.clone(), src.createdAtMs);
+    }
+
+    public static Stroke mirrorStrokeHorizontally(Stroke src, double axisX) {
+        return new Stroke(UUID.randomUUID(), src.tool, src.color, src.baseWidthPt, src.opacity,
+                axisX + (axisX - src.originX), src.originY, mirrorOffsets(src.dx), src.dy.clone(),
+                src.pressure.clone(), src.dtMs.clone(), src.createdAtMs);
+    }
+
+    public static FillRegion mirrorFillHorizontally(FillRegion src, double axisX) {
+        return new FillRegion(UUID.randomUUID(), src.color, src.opacity, src.createdAtMs,
+                axisX + (axisX - src.originX), src.originY, mirrorOffsets(src.dx), src.dy.clone());
+    }
+
+    private static float[] mirrorOffsets(float[] offsets) {
+        float[] mirrored = new float[offsets.length];
+        for (int i = 0; i < offsets.length; i++) {
+            mirrored[i] = -offsets[i];
+        }
+        return mirrored;
     }
 }
