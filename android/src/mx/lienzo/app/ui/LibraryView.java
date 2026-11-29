@@ -527,15 +527,16 @@ public final class LibraryView extends FrameLayout {
 
         box.addView(makeDialogSectionLabel(ctx, R.string.dialog_template_label));
 
-        final Enums.TemplateType[] selTmpl = { Enums.TemplateType.KANJI_GRID };
+        // Hoja vacía (En blanco) seleccionada por defecto al crear cualquier libreta nueva.
+        final Enums.TemplateType[] selTmpl = { Enums.TemplateType.BLANK };
         HorizontalScrollView tmplScroll = new HorizontalScrollView(ctx);
         tmplScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout tmplRow = new LinearLayout(ctx);
         tmplRow.setOrientation(LinearLayout.HORIZONTAL);
-        Enums.TemplateType[] tmpls = { Enums.TemplateType.KANJI_GRID, Enums.TemplateType.GRID,
-                Enums.TemplateType.RULED, Enums.TemplateType.DOTS, Enums.TemplateType.BLANK };
-        int[] labels = { R.string.template_kanji, R.string.template_grid, R.string.template_ruled,
-                R.string.template_dots, R.string.template_blank };
+        Enums.TemplateType[] tmpls = { Enums.TemplateType.BLANK, Enums.TemplateType.RULED,
+                Enums.TemplateType.GRID, Enums.TemplateType.DOTS, Enums.TemplateType.KANJI_GRID };
+        int[] labels = { R.string.template_blank, R.string.template_ruled, R.string.template_grid,
+                R.string.template_dots, R.string.template_kanji };
         TextView[] chips = new TextView[tmpls.length];
         for (int i = 0; i < tmpls.length; i++) {
             final int idx = i;
