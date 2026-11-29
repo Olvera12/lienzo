@@ -62,6 +62,7 @@ public final class CoreTestRunner {
         testCopySelectionAcrossPagesAndReopen();
         testBinaryCodecV11PayloadFillsTextBoxAndUnknownPreservation();
         testNotebookMetaCoverModesAndDefaults();
+        testThickStrokeRoundJoinsAndStraightLineCollinearity();
 
         System.out.println("CoreTestRunner OK: " + passed + " pruebas aprobadas sin fallos.");
     }
@@ -765,6 +766,42 @@ public final class CoreTestRunner {
         NotebookMeta meta = new NotebookMeta(UUID.randomUUID(), "Kanji N3", 1000L, 1000L, List.of(UUID.randomUUID()));
         assertTrue(meta.coverMode == Enums.CoverMode.NONE, "Portada por defecto en modo carpeta limpia NONE");
         assertTrue(!meta.dedicatedCoverPage, "dedicatedCoverPage en false por defecto");
+        passed++;
+    }
+
+    private static void testThickStrokeRoundJoinsAndStraightLineCollinearity() {
+        // 1. Trazo grueso (14 pt) con curva de 90° debe generar unión circular suave y tapas de 14 segmentos.
+        StrokeMesher mesher = new StrokeMesher();
+        StrokeMesher.RibbonMesh mesh = new StrokeMesher.RibbonMesh();
+        LiveStrokeBuffer buf = new LiveStrokeBuffer();
+        buf.begin(Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 14.0f, 1.0f, 0.0, 0.0, 0.8f, 0L);
+        for (int i = 1; i <= 10; i++) buf.appendSample(i * 10.0, 0.0, 0.8f, i * 8L);
+        for (int i = 1; i <= 10; i++) buf.appendSample(100.0, i * 10.0, 0.8f, 80L + i * 8L);
+        mesher.buildMesh(buf.sealToStroke(), mesh);
+        assertTrue(!mesh.isSingleDot, "Trazo grueso en L debe generar malla cerrada");
+        assertTrue(mesh.count >= 60, "Malla gruesa debe incluir arco de unión circular y tapas suaves: count=" + mesh.count);
+        for (int i = 0; i < mesh.count; i++) {
+            assertTrue(Float.isFinite(mesh.x[i]) && Float.isFinite(mesh.y[i]), "Vértice finito en malla gruesa");
+        }
+
+        // 2. Línea a mano con leve temblor al final -> segmento 100 % colineal sin curva residual.
+        buf.begin(Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 4.0f, 1.0f, 10.0, 50.0, 0.6f, 0L);
+        for (int i = 1; i <= 18; i++) {
+            double jitterY = (i == 18) ? 3.5 : Math.sin(i * 0.4) * 1.8;
+            buf.appendSample(10.0 + i * 10.0, 50.0 + jitterY, 0.6f, i * 10L);
+        }
+        SmartShapeRecognizer.Result res = SmartShapeRecognizer.recognize(buf.sealToStroke());
+        assertTrue(res.kind == SmartShapeRecognizer.ShapeKind.LINE && res.strokes.size() == 1,
+                "Línea con temblor final debe reconocerse como LINE");
+        Stroke line = res.strokes.get(0);
+        int n = line.pointCount();
+        double ax = line.originX + line.dx[0], ay = line.originY + line.dy[0];
+        double bx = line.originX + line.dx[n - 1], by = line.originY + line.dy[n - 1];
+        for (int i = 0; i < n; i++) {
+            double px = line.originX + line.dx[i], py = line.originY + line.dy[i];
+            double err = Math.sqrt(StrokeHitTest.pointToSegmentDistSq(px, py, ax, ay, bx, by));
+            assertTrue(err < 0.01, "Todos los puntos de la línea ajustada deben ser colineales (err=" + err + ")");
+        }
         passed++;
     }
 

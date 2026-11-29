@@ -322,7 +322,9 @@ public final class MainActivity extends Activity {
             onboardingView.applySafeInsets(safe.left, safe.top, safe.right, safe.bottom);
             return WindowInsets.CONSUMED;
         });
+        getWindow().setDecorFitsSystemWindows(false);
         updateSystemBarsAppearance(false);
+        applyImmersiveNavigationBar();
 
         // Navegación Atrás predictiva nativa (API 33+) con respaldo onBackPressed() para API 31–32.
         if (Build.VERSION.SDK_INT >= 33) {
@@ -418,7 +420,16 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        applyImmersiveNavigationBar();
         showPendingExportShare();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyImmersiveNavigationBar();
+        }
     }
 
     @Override
@@ -806,6 +817,18 @@ public final class MainActivity extends Activity {
         int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                 | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
         ctrl.setSystemBarsAppearance(lightBackground ? flags : 0, flags);
+    }
+
+    /**
+     * Oculta la barra inferior de navegación / barra de tareas de la tablet en modo inmersivo
+     * transitorio: al deslizar desde el borde inferior hacia arriba reaparece momentáneamente
+     * para volver, salir o ver apps recientes y luego vuelve a ocultarse sola.
+     */
+    private void applyImmersiveNavigationBar() {
+        WindowInsetsController ctrl = getWindow().getInsetsController();
+        if (ctrl == null) return;
+        ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        ctrl.hide(WindowInsets.Type.navigationBars());
     }
 
     private static String sanitizeFileName(String raw) {

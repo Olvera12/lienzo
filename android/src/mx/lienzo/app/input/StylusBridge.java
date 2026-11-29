@@ -41,8 +41,10 @@ public final class StylusBridge {
     private static final int HUAWEI_PEN_MAX_KEY = 715;
     private static final int LINUX_BTN_STYLUS = 331;
     private static final int LINUX_BTN_STYLUS2 = 332;
-    private static final long DEBOUNCE_MS = 180L;
-    private static final int MAX_LOG_LINES = 60;
+    // Ventana anti-rebote ampliada (Fase 2): absorbe ecos Bluetooth + MotionEvent de la Lenovo Tab Pen Pro.
+    private static final long DEBOUNCE_MS = 420L;
+    private static final long MID_STROKE_SUPPRESS_MS = 160L;
+    private static final int MAX_LOG_LINES = 80;
 
     private final HardwareProfile profile;
     private final ToggleListener toggleListener;
@@ -52,6 +54,8 @@ public final class StylusBridge {
     private CalibrationListener calibrationListener;
     private long lastToggleMs = 0L;
     private int lastMotionButtonState = 0;
+    private boolean stylusActivelyDrawing = false;
+    private long lastDrawingMoveMs = 0L;
 
     public StylusBridge(HardwareProfile profile, ToggleListener toggleListener) {
         this.profile = profile;
@@ -118,15 +122,29 @@ public final class StylusBridge {
         return false;
     }
 
+    /** Informa si la punta del lápiz está trazando activamente en pantalla para filtrar roces accidentales. */
+    public void setStylusActivelyDrawing(boolean drawing) {
+        this.stylusActivelyDrawing = drawing;
+        if (drawing) {
+            this.lastDrawingMoveMs = SystemClock.uptimeMillis();
+        }
+    }
+
     /**
      * Observa cambios en MotionEvent.getButtonState() tanto en hover como en contacto táctil.
      * Nota: TOOL_TYPE_ERASER NO pasa por aquí; se gestiona como modo temporal en GestureArbiter.
      */
     public void observeMotionButtons(MotionEvent event) {
         if (event == null) return;
+        int action = event.getActionMasked();
         int curState = event.getButtonState();
         int pressedEdge = curState & ~lastMotionButtonState;
-        lastMotionButtonState = curState;
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                || action == MotionEvent.ACTION_HOVER_EXIT) {
+            lastMotionButtonState = 0;
+        } else {
+            lastMotionButtonState = curState;
+        }
         if (pressedEdge == 0) return;
 
         int stylusMask = MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_STYLUS_SECONDARY;
@@ -134,7 +152,8 @@ public final class StylusBridge {
         if (relevant == 0) return;
 
         logEvent("MOTION_BTN mask=0x" + Integer.toHexString(relevant)
-                + " action=" + MotionEvent.actionToString(event.getActionMasked()));
+                + " action=" + MotionEvent.actionToString(action)
+                + " drawing=" + stylusActivelyDrawing);
 
         if (calibrationListener != null) {
             profile.saveCustomPenBinding(HardwareProfile.CHANNEL_MOTION_BUTTON, 0, 0, relevant);
@@ -142,6 +161,13 @@ public final class StylusBridge {
             CalibrationListener cb = calibrationListener;
             calibrationListener = null;
             cb.onCapturedBinding(desc);
+            return;
+        }
+
+        // Suprimir flancos ruidosos de MotionEvent mientras la punta se desplaza escribiendo un trazo.
+        long now = SystemClock.uptimeMillis();
+        if (stylusActivelyDrawing || (now - lastDrawingMoveMs) < MID_STROKE_SUPPRESS_MS) {
+            logEvent("MOTION_BTN_SUPPRESSED mid-stroke mask=0x" + Integer.toHexString(relevant));
             return;
         }
 
@@ -219,10 +245,13 @@ public final class StylusBridge {
 
     private void fireToggle(String tag) {
         long now = SystemClock.uptimeMillis();
-        if (now - lastToggleMs < DEBOUNCE_MS) {
+        long dt = now - lastToggleMs;
+        if (dt < DEBOUNCE_MS) {
+            logEvent("TOGGLE_SUPPRESSED debounce dt=" + dt + "ms src=" + tag);
             return;
         }
         lastToggleMs = now;
+        logEvent("TOGGLE_ACCEPTED src=" + tag);
         if (toggleListener != null) {
             toggleListener.onToggleEraserIntent(tag);
         }

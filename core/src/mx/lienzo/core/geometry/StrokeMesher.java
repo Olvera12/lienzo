@@ -56,7 +56,8 @@ public final class StrokeMesher {
     private static final float VEL_MAX_PT_PER_SEC = 2800.0f;
     private static final float VEL_MIN_FACTOR = 0.86f;
     private static final float MAX_RADIUS_SLOPE = 0.72f;
-    private static final int CAP_SEGMENTS = 8;
+    // 14 segmentos por tapa semicircular eliminan facetas poligonales en trazos gruesos (>= 10 pt).
+    private static final int CAP_SEGMENTS = 14;
 
     // Arreglos de trabajo reutilizables por instancia (cero asignaciones por frame en estado estacionario).
     private float[] sx = new float[512];
@@ -65,10 +66,8 @@ public final class StrokeMesher {
     private float[] cxScratch = new float[1024];
     private float[] cyScratch = new float[1024];
     private float[] crScratch = new float[1024];
-    private float[] leftX = new float[512];
-    private float[] leftY = new float[512];
-    private float[] rightX = new float[512];
-    private float[] rightY = new float[512];
+    private float[] segTx = new float[512];
+    private float[] segTy = new float[512];
 
     /**
      * Genera la malla local para un trazo sellado completo.
@@ -110,8 +109,8 @@ public final class StrokeMesher {
             return;
         }
 
-        // Paso 1: Filtrado exponencial de temblor + remuestreo por distancia mínima ds.
-        float minStep = Math.max(0.35f, baseWidthPt * 0.14f);
+        // Paso 1: Filtrado exponencial de temblor + remuestreo fino (evita facetas en curvas gruesas).
+        float minStep = Math.max(0.35f, Math.min(1.40f, baseWidthPt * 0.10f));
         float minStepSq = minStep * minStep;
 
         ensureWorkCapacity(pointCount * 2 + 16);
@@ -248,91 +247,113 @@ public final class StrokeMesher {
             sn = k;
         }
 
-        // Paso 4: Cálculo de normales perpendiculares izquierda/derecha con protección en quiebres agudos.
-        float prevTx = 1f;
-        float prevTy = 0f;
-        for (int i = 0; i < sn; i++) {
-            float tx;
-            float ty;
-            if (i == 0) {
-                tx = sx[1] - sx[0];
-                ty = sy[1] - sy[0];
-            } else if (i == sn - 1) {
-                tx = sx[sn - 1] - sx[sn - 2];
-                ty = sy[sn - 1] - sy[sn - 2];
+        // Paso 4: Calcular tangentes unitarias por segmento (i -> i+1) para uniones circulares limpias.
+        int segCount = sn - 1;
+        ensureWorkCapacity(sn + 4);
+        float fallbackTx = 1f;
+        float fallbackTy = 0f;
+        for (int i = 0; i < segCount; i++) {
+            float ddx = sx[i + 1] - sx[i];
+            float ddy = sy[i + 1] - sy[i];
+            float len = (float) Math.hypot(ddx, ddy);
+            if (len > 1e-4f) {
+                fallbackTx = ddx / len;
+                fallbackTy = ddy / len;
+            }
+            segTx[i] = fallbackTx;
+            segTy[i] = fallbackTy;
+        }
+
+        // Paso 5: Ensamble del contorno cerrado con uniones circulares reales en curvas y esquinas gruesas
+        // (elimina bordes cuadrados, pellizcos y saltos toscos en trazos gruesos).
+        out.ensureCapacity(sn * 4 + CAP_SEGMENTS * 2 + 16);
+
+        // 5a. Borde izquierdo (normal positiva n = (-ty, tx)) avanzando de 0 a sn-1.
+        out.add(sx[0] - segTy[0] * sr[0], sy[0] + segTx[0] * sr[0]);
+        for (int i = 1; i < sn - 1; i++) {
+            float t1x = segTx[i - 1], t1y = segTy[i - 1];
+            float t2x = segTx[i], t2y = segTy[i];
+            float n1x = -t1y, n1y = t1x;
+            float n2x = -t2y, n2y = t2x;
+            float r = sr[i];
+            float dot = Math.max(-1f, Math.min(1f, t1x * t2x + t1y * t2y));
+            float cross = t1x * t2y - t1y * t2x;
+
+            if (cross < -0.02f && dot < 0.985f) {
+                // Giro hacia la izquierda (en pantalla +Y abajo): el borde +n es el lado EXTERIOR -> arco circular suave.
+                float theta = (float) Math.acos(dot);
+                int steps = Math.max(2, Math.min(CAP_SEGMENTS, (int) Math.ceil(theta / (Math.PI / CAP_SEGMENTS))));
+                float startAng = (float) Math.atan2(n1y, n1x);
+                for (int k = 0; k <= steps; k++) {
+                    float a = startAng - theta * (k / (float) steps);
+                    out.add(sx[i] + (float) Math.cos(a) * r, sy[i] + (float) Math.sin(a) * r);
+                }
             } else {
-                // Promedio normalizado de tangentes entrante y saliente (evita picos en ángulos de Kanji).
-                float t1x = sx[i] - sx[i - 1];
-                float t1y = sy[i] - sy[i - 1];
-                float l1 = (float) Math.hypot(t1x, t1y);
-                float t2x = sx[i + 1] - sx[i];
-                float t2y = sy[i + 1] - sy[i];
-                float l2 = (float) Math.hypot(t2x, t2y);
-                if (l1 > 1e-4f && l2 > 1e-4f) {
-                    t1x /= l1;
-                    t1y /= l1;
-                    t2x /= l2;
-                    t2y /= l2;
-                    float dot = t1x * t2x + t1y * t2y;
-                    if (dot < -0.5f) {
-                        // Quiebre muy cerrado (ore/hane en Kanji): usar tangente saliente directa sin inglete largo.
-                        tx = t2x;
-                        ty = t2y;
-                    } else {
-                        tx = t1x + t2x;
-                        ty = t1y + t2y;
-                    }
-                } else if (l2 > 1e-4f) {
-                    tx = t2x;
-                    ty = t2y;
+                // Lado interior o segmento casi colineal: bisectriz normalizada sin picos ni aplastamiento.
+                float bx = n1x + n2x;
+                float by = n1y + n2y;
+                float bl = (float) Math.hypot(bx, by);
+                if (bl > 1e-3f) {
+                    bx /= bl;
+                    by /= bl;
+                    out.add(sx[i] + bx * r, sy[i] + by * r);
                 } else {
-                    tx = prevTx;
-                    ty = prevTy;
+                    out.add(sx[i] + n1x * r, sy[i] + n1y * r);
                 }
             }
-
-            float len = (float) Math.hypot(tx, ty);
-            if (len < 1e-4f) {
-                tx = prevTx;
-                ty = prevTy;
-            } else {
-                tx /= len;
-                ty /= len;
-            }
-            prevTx = tx;
-            prevTy = ty;
-
-            float nx = -ty;
-            float ny = tx;
-            float r = sr[i];
-            leftX[i] = sx[i] + nx * r;
-            leftY[i] = sy[i] + ny * r;
-            rightX[i] = sx[i] - nx * r;
-            rightY[i] = sy[i] - ny * r;
         }
-
-        // Paso 5: Ensamble del contorno cerrado: borde izquierdo + tapa final + borde derecho inverso + tapa inicial.
-        out.ensureCapacity(sn * 2 + CAP_SEGMENTS * 2 + 4);
-
-        for (int i = 0; i < sn; i++) {
-            out.add(leftX[i], leftY[i]);
-        }
-
-        // Tapa semicircular al final del trazo.
-        float endAngle = (float) Math.atan2(leftY[sn - 1] - sy[sn - 1], leftX[sn - 1] - sx[sn - 1]);
+        float endNx = -segTy[segCount - 1];
+        float endNy = segTx[segCount - 1];
         float endR = sr[sn - 1];
+        out.add(sx[sn - 1] + endNx * endR, sy[sn - 1] + endNy * endR);
+
+        // 5b. Tapa semicircular suave (14 segmentos) al final del trazo.
+        float endAngle = (float) Math.atan2(endNy, endNx);
         for (int c = 1; c < CAP_SEGMENTS; c++) {
             float a = endAngle - (float) (Math.PI * c / CAP_SEGMENTS);
             out.add(sx[sn - 1] + (float) Math.cos(a) * endR, sy[sn - 1] + (float) Math.sin(a) * endR);
         }
 
-        for (int i = sn - 1; i >= 0; i--) {
-            out.add(rightX[i], rightY[i]);
-        }
+        // 5c. Borde derecho (normal negativa -n = (ty, -tx)) regresando de sn-1 a 0.
+        out.add(sx[sn - 1] - endNx * endR, sy[sn - 1] - endNy * endR);
+        for (int i = sn - 2; i >= 1; i--) {
+            float t1x = segTx[i - 1], t1y = segTy[i - 1];
+            float t2x = segTx[i], t2y = segTy[i];
+            float rn1x = t1y, rn1y = -t1x;
+            float rn2x = t2y, rn2y = -t2x;
+            float r = sr[i];
+            float dot = Math.max(-1f, Math.min(1f, t1x * t2x + t1y * t2y));
+            float cross = t1x * t2y - t1y * t2x;
 
-        // Tapa semicircular al inicio del trazo.
-        float startAngle = (float) Math.atan2(rightY[0] - sy[0], rightX[0] - sx[0]);
+            if (cross > 0.02f && dot < 0.985f) {
+                // Giro hacia la derecha (en pantalla +Y abajo): el borde -n es el lado EXTERIOR -> arco circular suave.
+                float theta = (float) Math.acos(dot);
+                int steps = Math.max(2, Math.min(CAP_SEGMENTS, (int) Math.ceil(theta / (Math.PI / CAP_SEGMENTS))));
+                float startAng = (float) Math.atan2(rn2y, rn2x);
+                for (int k = 0; k <= steps; k++) {
+                    float a = startAng - theta * (k / (float) steps);
+                    out.add(sx[i] + (float) Math.cos(a) * r, sy[i] + (float) Math.sin(a) * r);
+                }
+            } else {
+                float bx = rn1x + rn2x;
+                float by = rn1y + rn2y;
+                float bl = (float) Math.hypot(bx, by);
+                if (bl > 1e-3f) {
+                    bx /= bl;
+                    by /= bl;
+                    out.add(sx[i] + bx * r, sy[i] + by * r);
+                } else {
+                    out.add(sx[i] + rn2x * r, sy[i] + rn2y * r);
+                }
+            }
+        }
+        float startRNx = segTy[0];
+        float startRNy = -segTx[0];
         float startR = sr[0];
+        out.add(sx[0] + startRNx * startR, sy[0] + startRNy * startR);
+
+        // 5d. Tapa semicircular suave (14 segmentos) al inicio del trazo.
+        float startAngle = (float) Math.atan2(startRNy, startRNx);
         for (int c = 1; c < CAP_SEGMENTS; c++) {
             float a = startAngle - (float) (Math.PI * c / CAP_SEGMENTS);
             out.add(sx[0] + (float) Math.cos(a) * startR, sy[0] + (float) Math.sin(a) * startR);
@@ -399,10 +420,8 @@ public final class StrokeMesher {
             sx = new float[cap];
             sy = new float[cap];
             sr = new float[cap];
-            leftX = new float[cap];
-            leftY = new float[cap];
-            rightX = new float[cap];
-            rightY = new float[cap];
+            segTx = new float[cap];
+            segTy = new float[cap];
         }
         if (needed > cxScratch.length) {
             int cap = cxScratch.length;

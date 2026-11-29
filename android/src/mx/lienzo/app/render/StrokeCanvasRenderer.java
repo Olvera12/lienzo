@@ -406,12 +406,18 @@ public final class StrokeCanvasRenderer {
             canvas.drawPath(livePath, activePaint);
         }
 
-        // Punta predictiva efímera (API 34 MotionPredictor): resta en double antes de float.
-        if (hasPred && (live.getTool() == Enums.ToolType.PEN || live.getTool() == Enums.ToolType.PENCIL)
+        // Punta predictiva efímera (API 34 MotionPredictor): solo dibujar si está pegada a la punta real
+        // (evita gotas sueltas flotando delante de trazos gruesos rápidos).
+        if (hasPred && live.getCount() > 0
+                && (live.getTool() == Enums.ToolType.PEN || live.getTool() == Enums.ToolType.PENCIL)
                 && Double.isFinite(predX) && Double.isFinite(predY)) {
             float relPredX = (float) (predX - live.getOriginX());
             float relPredY = (float) (predY - live.getOriginY());
-            canvas.drawCircle(relPredX, relPredY, live.getBaseWidthPt() * 0.35f, activePaint);
+            int lastIdx = live.getCount() - 1;
+            float gap = (float) Math.hypot(relPredX - live.getDx(lastIdx), relPredY - live.getDy(lastIdx));
+            if (gap <= Math.max(4.0f, live.getBaseWidthPt() * 0.70f)) {
+                canvas.drawCircle(relPredX, relPredY, live.getBaseWidthPt() * 0.35f, activePaint);
+            }
         }
         canvas.restore();
     }

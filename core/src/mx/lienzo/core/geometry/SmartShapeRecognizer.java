@@ -123,30 +123,64 @@ public final class SmartShapeRecognizer {
     private static Result tryRecognizeLine(Stroke raw, double[] qx, double[] qy,
                                            double totalLen, double dEnd, float medP) {
         double straightness = dEnd / totalLen;
-        if (straightness < 0.93) {
+        if (straightness < 0.89) {
             return Result.NONE;
         }
 
-        double ax = qx[0], ay = qy[0];
-        double bx = qx[RESAMPLE_N - 1], by = qy[RESAMPLE_N - 1];
+        // Eje principal PCA (mínimos cuadrados ortogonales) para eliminar temblores al inicio/final del trazo.
+        double mx = 0.0, my = 0.0;
+        for (int i = 0; i < RESAMPLE_N; i++) {
+            mx += qx[i];
+            my += qy[i];
+        }
+        mx /= RESAMPLE_N;
+        my /= RESAMPLE_N;
+
+        double sxx = 0.0, syy = 0.0, sxy = 0.0;
+        for (int i = 0; i < RESAMPLE_N; i++) {
+            double dx = qx[i] - mx;
+            double dy = qy[i] - my;
+            sxx += dx * dx;
+            syy += dy * dy;
+            sxy += dx * dy;
+        }
+        double pcaAngle = 0.5 * Math.atan2(2.0 * sxy, sxx - syy);
+        double ux = Math.cos(pcaAngle);
+        double uy = Math.sin(pcaAngle);
+        // Orientar el vector unitario desde el primer punto hacia el último.
+        if (ux * (qx[RESAMPLE_N - 1] - qx[0]) + uy * (qy[RESAMPLE_N - 1] - qy[0]) < 0.0) {
+            ux = -ux;
+            uy = -uy;
+        }
+
+        double minProj = Double.POSITIVE_INFINITY;
+        double maxProj = Double.NEGATIVE_INFINITY;
         double maxErr = 0.0;
         double sumSq = 0.0;
         for (int i = 0; i < RESAMPLE_N; i++) {
-            double d = Math.sqrt(StrokeHitTest.pointToSegmentDistSq(qx[i], qy[i], ax, ay, bx, by));
-            if (d > maxErr) maxErr = d;
-            sumSq += d * d;
+            double dx = qx[i] - mx;
+            double dy = qy[i] - my;
+            double proj = dx * ux + dy * uy;
+            if (proj < minProj) minProj = proj;
+            if (proj > maxProj) maxProj = proj;
+            double perp = Math.abs(-dx * uy + dy * ux);
+            if (perp > maxErr) maxErr = perp;
+            sumSq += perp * perp;
         }
         double rms = Math.sqrt(sumSq / RESAMPLE_N);
-        if (maxErr > Math.max(5.5, 0.05 * dEnd) || rms > Math.max(2.8, 0.025 * dEnd)) {
+        double span = maxProj - minProj;
+        if (span < 18.0 || maxErr > Math.max(7.5, 0.068 * span) || rms > Math.max(3.8, 0.034 * span)) {
             return Result.NONE;
         }
 
-        // Encaje suave a horizontal/vertical si está dentro de ±6°.
-        double angle = Math.atan2(by - ay, bx - ax);
-        double snapped = snapAngleToRightAngles(angle, Math.toRadians(6.0));
-        double len = Math.hypot(bx - ax, by - ay);
-        double ex = ax + Math.cos(snapped) * len;
-        double ey = ay + Math.sin(snapped) * len;
+        double ax = mx + minProj * ux;
+        double ay = my + minProj * uy;
+
+        // Encaje suave a horizontal/vertical si está dentro de ±6.5°.
+        double angle = Math.atan2(uy, ux);
+        double snapped = snapAngleToRightAngles(angle, Math.toRadians(6.5));
+        double ex = ax + Math.cos(snapped) * span;
+        double ey = ay + Math.sin(snapped) * span;
 
         Stroke lineStroke = buildSubdividedPolylineStroke(raw, new double[] { ax, ex }, new double[] { ay, ey }, 12, medP);
         return new Result(ShapeKind.LINE, Collections.singletonList(lineStroke), false);
@@ -241,7 +275,7 @@ public final class SmartShapeRecognizer {
         double hullArea = Math.abs(PolygonGeometry.signedArea(hx, hy, hn));
         if (hullArea < 100.0) return Result.NONE;
         double solidity = absArea / hullArea;
-        if (solidity < 0.78) {
+        if (solidity < 0.74) {
             // Figura cóncava o garabato complejo (p. ej. Kanji): rechazar.
             return Result.NONE;
         }
@@ -258,9 +292,9 @@ public final class SmartShapeRecognizer {
         int vn = vx.length;
 
         // 3. Evaluar Triángulo (exactamente 3 esquinas limpias).
-        if (vn == 3 && solidity >= 0.82 && minInteriorAngleDeg(vx, vy, 3) >= 18.0) {
+        if (vn == 3 && solidity >= 0.78 && minInteriorAngleDeg(vx, vy, 3) >= 18.0) {
             double[] triErr = polygonEdgeErrors(qx, qy, RESAMPLE_N, vx, vy, 3);
-            if (triErr[0] <= Math.max(6.5, 0.08 * diag) && triErr[1] <= Math.max(3.8, 0.045 * diag)) {
+            if (triErr[0] <= Math.max(8.5, 0.10 * diag) && triErr[1] <= Math.max(4.8, 0.055 * diag)) {
                 snapTriangleHorizontalBase(vx, vy);
                 Stroke triStroke = buildSharpPolygonStroke(raw, vx, vy, true, medP);
                 return new Result(ShapeKind.TRIANGLE, Collections.singletonList(triStroke), true);
@@ -272,16 +306,16 @@ public final class SmartShapeRecognizer {
         double[] obbCornersY = new double[4];
         obb.writeCorners(obbCornersX, obbCornersY);
         double[] rectErr = polygonEdgeErrors(qx, qy, RESAMPLE_N, obbCornersX, obbCornersY, 4);
-        boolean rectValid = (vn == 4 || obbFill >= 0.855)
-                && rectErr[0] <= Math.max(6.5, 0.075 * diag)
-                && rectErr[1] <= Math.max(3.8, 0.042 * diag);
+        boolean rectValid = (vn == 4 || obbFill >= 0.84)
+                && rectErr[0] <= Math.max(8.5, 0.095 * diag)
+                && rectErr[1] <= Math.max(4.8, 0.052 * diag);
 
         EllipseFit ell = fitPcaEllipse(qx, qy, RESAMPLE_N);
         boolean ellValid = ell != null
-                && ell.rmsErr <= 0.12
-                && ell.maxErr <= 0.24
-                && obbFill >= 0.64 && obbFill <= 0.875
-                && solidity >= 0.86;
+                && ell.rmsErr <= 0.155
+                && ell.maxErr <= 0.29
+                && obbFill >= 0.62 && obbFill <= 0.88
+                && solidity >= 0.82;
 
         if (rectValid && ellValid) {
             // Desempate por menor residuo normalizado.
