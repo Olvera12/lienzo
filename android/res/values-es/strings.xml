@@ -172,4 +172,19 @@
     <string name="library_section_actions">Acciones</string>
     <string name="library_filter_all">Todas las libretas</string>
     <string name="library_filter_recent">Recientes</string>
+
+    <!-- Fase 4: Paleta libre HSV, colores guardados, Gotero e interlineado/cuadrícula -->
+    <string name="template_section_spacing">Espaciado / Tamaño de celda</string>
+    <string name="color_picker_title">Color personalizado</string>
+    <string name="color_apply">Usar color</string>
+    <string name="color_save_swatch">+ Guardar</string>
+    <string name="color_eyedropper">Gotero</string>
+    <string name="sao_custom_color">+ Color</string>
+    <string name="color_section_useful">Colores útiles</string>
+    <string name="color_section_saved">Colores guardados (mantén pulsado para borrar)</string>
+    <string name="color_saved_empty">Toca + Guardar para conservar aquí tus colores favoritos.</string>
+    <string name="eyedropper_hint">Toca cualquier color en la hoja</string>
+    <string name="notice_color_picked">Color copiado de la hoja.</string>
+    <string name="menu_custom_color">Paleta de color libre</string>
+    <string name="menu_eyedropper">Gotero (copiar color)</string>
 </resources>

@@ -557,6 +557,7 @@ public final class MainActivity extends Activity {
         workspaceView.setVisibility(FrameLayout.GONE);
         libraryView.setVisibility(FrameLayout.VISIBLE);
         updateSystemBarsAppearance(false);
+        applyImmersiveNavigationBar();
         reloadLibrary();
     }
 
@@ -577,6 +578,7 @@ public final class MainActivity extends Activity {
         this.inCanvasMode = true;
         libraryView.setVisibility(FrameLayout.GONE);
         workspaceView.setVisibility(FrameLayout.VISIBLE);
+        applyImmersiveNavigationBar();
         loadPageAtIndex(pageIndex);
     }
 
@@ -820,15 +822,22 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Oculta la barra inferior de navegación / barra de tareas de la tablet en modo inmersivo
-     * transitorio: al deslizar desde el borde inferior hacia arriba reaparece momentáneamente
-     * para volver, salir o ver apps recientes y luego vuelve a ocultarse sola.
+     * Oculta las barras del sistema en modo inmersivo transitorio:
+     * - Dentro del lienzo (inCanvasMode=true) oculta systemBars() completas (barra inferior de tareas/apps
+     *   + barra superior) para exigir un deslizamiento intencional y evitar que el antebrazo en modo vertical
+     *   active accidentalmente la barra inferior.
+     * - En Biblioteca oculta solo navigationBars().
      */
     private void applyImmersiveNavigationBar() {
         WindowInsetsController ctrl = getWindow().getInsetsController();
         if (ctrl == null) return;
         ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        ctrl.hide(WindowInsets.Type.navigationBars());
+        if (inCanvasMode) {
+            ctrl.hide(WindowInsets.Type.systemBars());
+        } else {
+            ctrl.show(WindowInsets.Type.statusBars());
+            ctrl.hide(WindowInsets.Type.navigationBars());
+        }
     }
 
     private static String sanitizeFileName(String raw) {

@@ -63,13 +63,13 @@ public final class TemplateRenderer {
 
         switch (template) {
             case RULED:
-                drawRuled(canvas, camera, vis, viewW, pxPerPt);
+                drawRuled(canvas, camera, vis, viewW, cellSize, pxPerPt);
                 break;
             case GRID:
-                drawGrid(canvas, camera, vis, viewW, viewH, pxPerPt);
+                drawGrid(canvas, camera, vis, viewW, viewH, cellSize, pxPerPt);
                 break;
             case DOTS:
-                drawDots(canvas, camera, vis, pxPerPt);
+                drawDots(canvas, camera, vis, cellSize, pxPerPt);
                 break;
             case KANJI_GRID:
                 drawKanjiGrid(canvas, camera, vis, viewW, viewH, cellSize, pxPerPt);
@@ -79,8 +79,9 @@ public final class TemplateRenderer {
         }
     }
 
-    private void drawRuled(Canvas canvas, WorldCamera cam, Rect2D vis, int viewW, double pxPerPt) {
-        double spacingPt = 24.0;
+    private void drawRuled(Canvas canvas, WorldCamera cam, Rect2D vis, int viewW,
+                           Enums.CellSizePreset cellSize, double pxPerPt) {
+        double spacingPt = (cellSize != null ? cellSize.ruledSpacingPt : Enums.CellSizePreset.MEDIUM.ruledSpacingPt);
         // LOD: si los renglones quedan muy juntos al alejar el zoom, duplicar el paso.
         while (spacingPt * pxPerPt < 14.0) {
             spacingPt *= 2.0;
@@ -100,8 +101,9 @@ public final class TemplateRenderer {
         }
     }
 
-    private void drawGrid(Canvas canvas, WorldCamera cam, Rect2D vis, int viewW, int viewH, double pxPerPt) {
-        double spacingPt = 18.0;
+    private void drawGrid(Canvas canvas, WorldCamera cam, Rect2D vis, int viewW, int viewH,
+                          Enums.CellSizePreset cellSize, double pxPerPt) {
+        double spacingPt = (cellSize != null ? cellSize.gridSpacingPt : Enums.CellSizePreset.MEDIUM.gridSpacingPt);
         while (spacingPt * pxPerPt < 14.0) {
             spacingPt *= 2.0;
         }
@@ -129,8 +131,9 @@ public final class TemplateRenderer {
         }
     }
 
-    private void drawDots(Canvas canvas, WorldCamera cam, Rect2D vis, double pxPerPt) {
-        double spacingPt = 18.0;
+    private void drawDots(Canvas canvas, WorldCamera cam, Rect2D vis,
+                          Enums.CellSizePreset cellSize, double pxPerPt) {
+        double spacingPt = (cellSize != null ? cellSize.gridSpacingPt : Enums.CellSizePreset.MEDIUM.gridSpacingPt);
         while (spacingPt * pxPerPt < 16.0) {
             spacingPt *= 2.0;
         }
@@ -176,7 +179,7 @@ public final class TemplateRenderer {
         double cellPx = cellPt * pxPerPt;
         if (cellPx < 10.0) {
             // LOD extremo: cuando las casillas son diminutas, dibujar solo la grilla macro.
-            drawGrid(canvas, cam, vis, viewW, viewH, pxPerPt);
+            drawGrid(canvas, cam, vis, viewW, viewH, cellSize, pxPerPt);
             return;
         }
 

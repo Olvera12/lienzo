@@ -1,6 +1,7 @@
 package mx.lienzo.app.render;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
@@ -71,6 +72,8 @@ public final class InfiniteCanvasView extends View {
         void onThemeSyncNeeded(Enums.ThemeId theme);
         void onFeedbackMessage(int stringResId);
         void onLassoSelectionChanged(boolean hasSelection, boolean singleTextBoxSelected);
+        void onRequestCustomColorPicker();
+        void onEyedropperStateChanged(boolean active);
     }
 
     private static final long AUTOSAVE_DEBOUNCE_MS = 1500L;
@@ -176,6 +179,17 @@ public final class InfiniteCanvasView extends View {
     private UUID lastCommittedStrokeId = null;
     private long lastCommittedStrokeMs = 0L;
     private Rect2D lastCommittedStrokeBounds = null;
+
+    // Gotero contextual en vivo sobre el lienzo (Fase 4).
+    private boolean eyedropperActive = false;
+    private boolean eyedropperTouching = false;
+    private Bitmap eyedropperSnapshot = null;
+    private float eyedropperScale = 1.0f;
+    private float eyedropperX, eyedropperY;
+    private int eyedropperSampledArgb = 0xFFECEAE4;
+    private ColorToken eyedropperPreviousColor = null;
+    private final Paint eyedropperFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint eyedropperRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     // Estado de la herramienta Lazo (v1.1-C — preview GPU 144 Hz sin reconstrucción).
     private static final int LASSO_IDLE = 0;
@@ -385,6 +399,18 @@ public final class InfiniteCanvasView extends View {
             }
 
             @Override
+            public void onRequestCustomColorPicker() {
+                if (canvasListener != null) {
+                    canvasListener.onRequestCustomColorPicker();
+                }
+            }
+
+            @Override
+            public void onRequestEyedropper() {
+                startEyedropperMode();
+            }
+
+            @Override
             public void onRequestClose() {
                 arbiter.closeSaoExternally();
                 invalidate();
@@ -399,6 +425,9 @@ public final class InfiniteCanvasView extends View {
                 context.getString(R.string.tool_lasso),
                 context.getString(R.string.sao_eraser_precision_short),
                 context.getString(R.string.sao_eraser_stroke_short));
+        saoOverlay.setColorActionLabels(
+                context.getString(R.string.sao_custom_color),
+                context.getString(R.string.color_eyedropper));
 
         this.arbiter = new GestureArbiter(new GestureArbiter.Listener() {
             @Override
@@ -471,6 +500,13 @@ public final class InfiniteCanvasView extends View {
                 } else if (liveBuffer.isActive()) {
                     if (!shapeSnappedThisStroke) {
                         liveBuffer.appendSample(wx, wy, pressure, timeMs);
+                        if (liveBuffer.computeArcLength() > 4.0) {
+                            stylusBridge.setStylusActivelyDrawing(true);
+                            // Una vez que el usuario ya está trazando, jamás abrir Pen-Hold SAO.
+                            if (penHoldArmed) {
+                                cancelPenHoldTimers();
+                            }
+                        }
                     }
                     // Reiniciar temporizador de pausa (Smart Shapes 520 ms / Relleno cerrado 2.0 s) si la punta se mueve.
                     if (Math.hypot(x - pauseAnchorScreenX, y - pauseAnchorScreenY) > PAUSE_SLOP_DP * density) {
@@ -1294,6 +1330,25 @@ public final class InfiniteCanvasView extends View {
             return true;
         }
 
+        // 1b. Modo Gotero (Fase 4): muestrea el color visible exacto (tinta, resaltador, relleno o papel).
+        if (eyedropperActive) {
+            float ex = event.getX(actionIndex);
+            float ey = event.getY(actionIndex);
+            if (actionMasked == MotionEvent.ACTION_DOWN || actionMasked == MotionEvent.ACTION_MOVE) {
+                eyedropperTouching = true;
+                eyedropperX = ex;
+                eyedropperY = ey;
+                eyedropperSampledArgb = sampleSnapshotPixel(ex, ey);
+                invalidate();
+            } else if (actionMasked == MotionEvent.ACTION_UP) {
+                int picked = sampleSnapshotPixel(ex, ey);
+                finishEyedropperWithColor(picked);
+            } else if (actionMasked == MotionEvent.ACTION_CANCEL) {
+                cancelEyedropperMode();
+            }
+            return true;
+        }
+
         // 2. Menú SAO visible: enrutar ciclo táctil completo (arcos continuos + nodos + ColorDrop).
         if (saoOverlay.isVisible()) {
             float tx = event.getX(actionIndex);
@@ -1705,6 +1760,140 @@ public final class InfiniteCanvasView extends View {
             if (saoOverlay.isAnimating()) {
                 postInvalidateOnAnimation();
             }
+        }
+
+        // Z8: Lupa flotante del Gotero (Fase 4) arriba de la punta para no tapar el color muestreado.
+        if (eyedropperActive && eyedropperTouching) {
+            float loupeR = 26f * density;
+            float ly = Math.max(safeTop + loupeR + 12f * density, eyedropperY - 62f * density);
+            float lx = Math.max(loupeR + 8f * density, Math.min(getWidth() - loupeR - 8f * density, eyedropperX));
+            eyedropperFillPaint.setStyle(Paint.Style.FILL);
+            eyedropperFillPaint.setColor(eyedropperSampledArgb);
+            canvas.drawCircle(lx, ly, loupeR, eyedropperFillPaint);
+            eyedropperRingPaint.setStyle(Paint.Style.STROKE);
+            eyedropperRingPaint.setStrokeWidth(3.0f * density);
+            eyedropperRingPaint.setColor(0xFFFFFBF6);
+            canvas.drawCircle(lx, ly, loupeR, eyedropperRingPaint);
+            eyedropperRingPaint.setStrokeWidth(1.5f * density);
+            eyedropperRingPaint.setColor(0xFF171717);
+            canvas.drawCircle(lx, ly, loupeR + 2.2f * density, eyedropperRingPaint);
+            // Cruz pequeña exacta en el punto muestreado.
+            canvas.drawCircle(eyedropperX, eyedropperY, 4.5f * density, eyedropperRingPaint);
+        }
+    }
+
+    // ---- API de Color personalizado y Gotero (Fase 4) ----
+
+    public boolean isEyedropperActive() {
+        return eyedropperActive;
+    }
+
+    public int getActiveColorResolvedArgb() {
+        Enums.ThemeId th = (page != null && page.theme != null) ? page.theme : Enums.ThemeId.CHARCOAL_DARK;
+        ColorToken tok = (activeTool == Enums.ToolType.HIGHLIGHTER) ? highlighterColor : penColor;
+        return tok.resolveArgb(th, false);
+    }
+
+    public void selectColorFromExternal(ColorToken token) {
+        if (token == null) return;
+        if (activeTool == Enums.ToolType.HIGHLIGHTER) {
+            highlighterColor = token;
+        } else {
+            penColor = token;
+            if (activeTool.isEraserTool()) {
+                activeTool = lastWritingTool.isWritingTool() ? lastWritingTool : Enums.ToolType.PEN;
+            }
+        }
+        profile.recordRecentColor(token);
+        syncSaoOverlay();
+        notifyHud();
+        invalidate();
+    }
+
+    public void startEyedropperMode() {
+        if (page == null || getWidth() <= 0 || getHeight() <= 0) return;
+        saoOverlay.close();
+        arbiter.closeSaoExternally();
+        cancelPenHoldTimers();
+        cancelShapeAndFillTimers();
+        releaseEyedropperSnapshot();
+
+        this.eyedropperPreviousColor = (activeTool == Enums.ToolType.HIGHLIGHTER) ? highlighterColor : penColor;
+        int vw = getWidth();
+        int vh = getHeight();
+        float scale = Math.min(1.0f, 1280f / Math.max(vw, vh));
+        int bw = Math.max(64, Math.round(vw * scale));
+        int bh = Math.max(64, Math.round(vh * scale));
+        this.eyedropperScale = scale;
+
+        try {
+            Bitmap bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            c.scale(scale, scale);
+            strokeRenderer.renderPage(c, page, camera, templateRenderer, vw, vh,
+                    true, false, null, 0.0, 0.0, false, null);
+            this.eyedropperSnapshot = bmp;
+        } catch (OutOfMemoryError ignored) {
+            this.eyedropperSnapshot = null;
+        }
+
+        this.eyedropperSampledArgb = getActiveColorResolvedArgb();
+        this.eyedropperTouching = false;
+        this.eyedropperActive = true;
+        if (canvasListener != null) {
+            canvasListener.onEyedropperStateChanged(true);
+        }
+        invalidate();
+    }
+
+    public void cancelEyedropperMode() {
+        if (!eyedropperActive) return;
+        if (eyedropperPreviousColor != null) {
+            if (activeTool == Enums.ToolType.HIGHLIGHTER) {
+                highlighterColor = eyedropperPreviousColor;
+            } else {
+                penColor = eyedropperPreviousColor;
+            }
+        }
+        eyedropperActive = false;
+        eyedropperTouching = false;
+        eyedropperPreviousColor = null;
+        releaseEyedropperSnapshot();
+        if (canvasListener != null) {
+            canvasListener.onEyedropperStateChanged(false);
+        }
+        invalidate();
+    }
+
+    private void finishEyedropperWithColor(int argb) {
+        eyedropperActive = false;
+        eyedropperTouching = false;
+        eyedropperPreviousColor = null;
+        releaseEyedropperSnapshot();
+        if (canvasListener != null) {
+            canvasListener.onEyedropperStateChanged(false);
+        }
+        selectColorFromExternal(ColorToken.literal(argb | 0xFF000000));
+        performHapticFeedback(HapticFeedbackConstants.CONFIRM,
+                HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+        notifyMessage(R.string.notice_color_picked);
+    }
+
+    private int sampleSnapshotPixel(float screenX, float screenY) {
+        if (eyedropperSnapshot == null || eyedropperSnapshot.isRecycled()) {
+            return getActiveColorResolvedArgb();
+        }
+        int px = Math.max(0, Math.min(eyedropperSnapshot.getWidth() - 1, Math.round(screenX * eyedropperScale)));
+        int py = Math.max(0, Math.min(eyedropperSnapshot.getHeight() - 1, Math.round(screenY * eyedropperScale)));
+        return eyedropperSnapshot.getPixel(px, py) | 0xFF000000;
+    }
+
+    private void releaseEyedropperSnapshot() {
+        if (eyedropperSnapshot != null) {
+            if (!eyedropperSnapshot.isRecycled()) {
+                eyedropperSnapshot.recycle();
+            }
+            eyedropperSnapshot = null;
         }
     }
 

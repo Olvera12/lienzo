@@ -98,6 +98,7 @@ public final class CanvasWorkspaceView extends FrameLayout {
     private final LinearLayout pageRailContainer;
     private final LinearLayout pageRailList;
     private final HorizontalScrollView lassoBar;
+    private final LinearLayout eyedropperBar;
     private final TextView btnLassoMirror;
     private boolean dismissingSaoTouch;
     private final TextView btnLassoEditText;
@@ -179,6 +180,16 @@ public final class CanvasWorkspaceView extends FrameLayout {
                 lassoBar.setVisibility(hasSelection ? VISIBLE : GONE);
                 btnLassoMirror.setVisibility(hasSelection && canvasView.hasSelectedDrawing() ? VISIBLE : GONE);
                 btnLassoEditText.setVisibility(singleTextBoxSelected ? VISIBLE : GONE);
+            }
+
+            @Override
+            public void onRequestCustomColorPicker() {
+                openCustomColorPicker();
+            }
+
+            @Override
+            public void onEyedropperStateChanged(boolean active) {
+                eyedropperBar.setVisibility(active ? VISIBLE : GONE);
             }
         });
         addView(canvasView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -371,6 +382,31 @@ public final class CanvasWorkspaceView extends FrameLayout {
         lassoLp.bottomMargin = dp(24);
         addView(lassoBar, lassoLp);
 
+        // 6b. Barra contextual del Gotero en lienzo con botón Cancelar (Fase 4).
+        this.eyedropperBar = new LinearLayout(context);
+        eyedropperBar.setOrientation(LinearLayout.HORIZONTAL);
+        eyedropperBar.setGravity(Gravity.CENTER_VERTICAL);
+        eyedropperBar.setPadding(dp(14), dp(8), dp(10), dp(8));
+        eyedropperBar.setBackground(makeRoundedSurface(0xF5211F1C, HUD_PAPER_BORDER, 22));
+        eyedropperBar.setVisibility(GONE);
+
+        TextView eyeHint = new TextView(context);
+        eyeHint.setText(context.getString(R.string.eyedropper_hint));
+        eyeHint.setTextColor(0xFFFFFBF6);
+        eyeHint.setTextSize(13f);
+        eyeHint.setTypeface(Typeface.DEFAULT_BOLD);
+        eyedropperBar.addView(eyeHint);
+
+        TextView btnEyeCancel = makeStyledChip(context.getString(R.string.action_cancel),
+                HUD_LOCK_ON_BG, HUD_LOCK_ON_BORDER);
+        btnEyeCancel.setOnClickListener(v -> canvasView.cancelEyedropperMode());
+        eyedropperBar.addView(btnEyeCancel, chipMargins(12));
+
+        LayoutParams eyeLp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        eyeLp.topMargin = dp(64);
+        addView(eyedropperBar, eyeLp);
+
         // 7. Panel flotante sin blur para Dictado por Voz y Notas de Texto (v1.1-C).
         this.composerFontSizePt = profile.getTextFontSizePt();
         this.voicePanel = new LinearLayout(context);
@@ -562,6 +598,10 @@ public final class CanvasWorkspaceView extends FrameLayout {
         toastLp.topMargin = top + dp(60);
         toastPill.setLayoutParams(toastLp);
 
+        LayoutParams eyeLp = (LayoutParams) eyedropperBar.getLayoutParams();
+        eyeLp.topMargin = top + dp(60);
+        eyedropperBar.setLayoutParams(eyeLp);
+
         LayoutParams lassoLp = (LayoutParams) lassoBar.getLayoutParams();
         lassoLp.bottomMargin = bottom + dp(20);
         lassoLp.leftMargin = left + dp(12);
@@ -593,6 +633,10 @@ public final class CanvasWorkspaceView extends FrameLayout {
     }
 
     public boolean handleBackPress() {
+        if (canvasView.isEyedropperActive()) {
+            canvasView.cancelEyedropperMode();
+            return true;
+        }
         if (voicePanel.getVisibility() == VISIBLE) {
             closeVoiceComposer();
             return true;
@@ -1001,7 +1045,7 @@ public final class CanvasWorkspaceView extends FrameLayout {
                 for (int k = 0; k < tmplChips.length; k++) {
                     styleChoiceChip(tmplChips[k], k == idx);
                 }
-                kanjiSection.setVisibility(selTmpl[0] == Enums.TemplateType.KANJI_GRID ? VISIBLE : GONE);
+                kanjiSection.setVisibility(selTmpl[0] != Enums.TemplateType.BLANK ? VISIBLE : GONE);
                 canvasView.applyPageStyle(selTmpl[0], selCell[0], selTheme[0]);
             });
             tmplRow.addView(chip, chipMargins(i == 0 ? 0 : 6));
@@ -1011,7 +1055,7 @@ public final class CanvasWorkspaceView extends FrameLayout {
         tmplScroll.addView(tmplRow);
         root.addView(tmplScroll);
 
-        kanjiSection.addView(makeSectionLabel(ctx.getString(R.string.template_section_kanji_size)));
+        kanjiSection.addView(makeSectionLabel(ctx.getString(R.string.template_section_spacing)));
         LinearLayout cellRow = new LinearLayout(ctx);
         cellRow.setOrientation(LinearLayout.HORIZONTAL);
         Enums.CellSizePreset[] allCells = Enums.CellSizePreset.values();
@@ -1031,7 +1075,7 @@ public final class CanvasWorkspaceView extends FrameLayout {
             cellRow.addView(chip, chipMargins(i == 0 ? 0 : 8));
         }
         kanjiSection.addView(cellRow);
-        kanjiSection.setVisibility(selTmpl[0] == Enums.TemplateType.KANJI_GRID ? VISIBLE : GONE);
+        kanjiSection.setVisibility(selTmpl[0] != Enums.TemplateType.BLANK ? VISIBLE : GONE);
         root.addView(kanjiSection);
 
         root.addView(makeSectionLabel(ctx.getString(R.string.template_section_theme)));
@@ -1063,28 +1107,46 @@ public final class CanvasWorkspaceView extends FrameLayout {
                 .show();
     }
 
+    /** Abre el selector de color libre HSV + colores guardados (Fase 4). */
+    private void openCustomColorPicker() {
+        ColorPickerDialog.show(getContext(), profile, canvasView.getActiveColorResolvedArgb(),
+                new ColorPickerDialog.Listener() {
+                    @Override
+                    public void onColorChosen(ColorToken token) {
+                        canvasView.selectColorFromExternal(token);
+                    }
+
+                    @Override
+                    public void onRequestEyedropper() {
+                        canvasView.startEyedropperMode();
+                    }
+                });
+    }
+
     private void showOverflowMenu(View anchor) {
         Context ctx = getContext();
         PopupMenu menu = new PopupMenu(ctx, anchor);
         if (canvasView.canPasteSelection()) {
             menu.getMenu().add(0, 13, 0, R.string.lasso_paste);
         }
-        menu.getMenu().add(0, 1, 0, R.string.menu_export_png);
-        menu.getMenu().add(0, 2, 1, R.string.menu_export_pdf);
-        menu.getMenu().add(0, 3, 2, R.string.menu_backup_notebook);
-        menu.getMenu().add(0, 4, 3, R.string.menu_fit_content);
-        menu.getMenu().add(0, 5, 4, R.string.menu_reset_home);
-        menu.getMenu().add(0, 8, 5, canvasView.isPenHoldSaoEnabled()
+        menu.getMenu().add(0, 14, 0, R.string.menu_custom_color);
+        menu.getMenu().add(0, 15, 0, R.string.menu_eyedropper);
+        menu.getMenu().add(0, 1, 1, R.string.menu_export_png);
+        menu.getMenu().add(0, 2, 2, R.string.menu_export_pdf);
+        menu.getMenu().add(0, 3, 3, R.string.menu_backup_notebook);
+        menu.getMenu().add(0, 4, 4, R.string.menu_fit_content);
+        menu.getMenu().add(0, 5, 5, R.string.menu_reset_home);
+        menu.getMenu().add(0, 8, 6, canvasView.isPenHoldSaoEnabled()
                 ? R.string.menu_pen_hold_sao_on : R.string.menu_pen_hold_sao_off);
-        menu.getMenu().add(0, 6, 6, canvasView.isTwoFingerSaoEnabled()
+        menu.getMenu().add(0, 6, 7, canvasView.isTwoFingerSaoEnabled()
                 ? R.string.menu_two_finger_sao_on : R.string.menu_two_finger_sao_off);
-        menu.getMenu().add(0, 7, 7, R.string.menu_pen_calibrator);
-        menu.getMenu().add(0, 10, 8, R.string.menu_use_page_as_cover);
-        menu.getMenu().add(0, 11, 9, R.string.menu_language_switch);
-        menu.getMenu().add(0, 12, 10, R.string.menu_show_guide);
+        menu.getMenu().add(0, 7, 8, R.string.menu_pen_calibrator);
+        menu.getMenu().add(0, 10, 9, R.string.menu_use_page_as_cover);
+        menu.getMenu().add(0, 11, 10, R.string.menu_language_switch);
+        menu.getMenu().add(0, 12, 11, R.string.menu_show_guide);
         PageModel p = canvasView.getPage();
         if (p != null && p.backgroundTintArgb != 0) {
-            menu.getMenu().add(0, 9, 11, R.string.menu_clear_bg_tint);
+            menu.getMenu().add(0, 9, 12, R.string.menu_clear_bg_tint);
         }
 
         menu.setOnMenuItemClickListener(item -> {
@@ -1115,6 +1177,12 @@ public final class CanvasWorkspaceView extends FrameLayout {
                     return true;
                 case 13:
                     canvasView.pasteSelection();
+                    return true;
+                case 14:
+                    openCustomColorPicker();
+                    return true;
+                case 15:
+                    canvasView.startEyedropperMode();
                     return true;
                 default: return false;
             }

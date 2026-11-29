@@ -77,8 +77,22 @@ public final class SmartShapeRecognizer {
             return Result.NONE;
         }
 
+        // 0. Recortar pequeños sobrantes (overshoot) al cerrar un cuadrado/triángulo/círculo a mano.
+        double[] trimX = rx;
+        double[] trimY = ry;
+        int nTrim = nRaw;
+        if (nRaw >= 12) {
+            int trimmedEnd = trimOvershootTail(rx, ry, nRaw, totalLen);
+            if (trimmedEnd >= 8 && trimmedEnd < nRaw) {
+                trimX = Arrays.copyOf(rx, trimmedEnd);
+                trimY = Arrays.copyOf(ry, trimmedEnd);
+                nTrim = trimmedEnd;
+                totalLen = PolygonGeometry.polylineLength(trimX, trimY, nTrim);
+            }
+        }
+
         // 1. Remuestreo uniforme por longitud de arco a 64 puntos.
-        double[][] resampled = resampleUniform(rx, ry, nRaw, RESAMPLE_N);
+        double[][] resampled = resampleUniform(trimX, trimY, nTrim, RESAMPLE_N);
         double[] qx = resampled[0];
         double[] qy = resampled[1];
 
@@ -101,7 +115,8 @@ public final class SmartShapeRecognizer {
         float medP = computeMedianPressure(raw);
 
         // 2. Rama Abierta: Línea recta o Flecha.
-        if (rClose > 0.22 && dEnd > Math.max(20.0, 0.25 * diag)) {
+        // Permitir hasta rClose <= 0.30 para figuras cerradas a mano que se quedaron un poco abiertas o pasadas.
+        if (rClose > 0.30 && dEnd > Math.max(20.0, 0.25 * diag)) {
             Result line = tryRecognizeLine(raw, qx, qy, totalLen, dEnd, medP);
             if (line.recognized()) {
                 return line;
@@ -112,12 +127,43 @@ public final class SmartShapeRecognizer {
             }
             return Result.NONE;
         }
+        if (rClose > 0.22) {
+            // Zona intermedia (0.22..0.30): probar primero línea/flecha y, si no encaja, intentar figura cerrada.
+            Result line = tryRecognizeLine(raw, qx, qy, totalLen, dEnd, medP);
+            if (line.recognized()) return line;
+            Result arrow = tryRecognizeArrow(raw, qx, qy, medP);
+            if (arrow.recognized()) return arrow;
+        }
 
         // 3. Rama Cerrada: Triángulo, Rectángulo/Cuadrado o Elipse/Círculo.
         if (wBox < 12.0 || hBox < 12.0) {
             return Result.NONE;
         }
         return tryRecognizeClosed(raw, qx, qy, diag, medP);
+    }
+
+    /**
+     * Si el final del trazo pasó cerca del punto inicial y luego se siguió de largo (overshoot típico
+     * al dibujar un cuadrado rápido), recorta esa cola sobrante para evaluar el lazo limpio.
+     */
+    private static int trimOvershootTail(double[] x, double[] y, int n, double totalLen) {
+        double sx = x[0], sy = y[0];
+        double endDist = Math.hypot(x[n - 1] - sx, y[n - 1] - sy);
+        int scanStart = Math.max(6, (int) (n * 0.65));
+        int bestIdx = -1;
+        double bestDist = Double.POSITIVE_INFINITY;
+        for (int i = scanStart; i < n - 1; i++) {
+            double d = Math.hypot(x[i] - sx, y[i] - sy);
+            if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+            }
+        }
+        double closeTol = Math.max(14.0, totalLen * 0.08);
+        if (bestIdx > 0 && bestDist < closeTol && endDist > bestDist + 6.0) {
+            return bestIdx + 1;
+        }
+        return n;
     }
 
     private static Result tryRecognizeLine(Stroke raw, double[] qx, double[] qy,
@@ -306,9 +352,9 @@ public final class SmartShapeRecognizer {
         double[] obbCornersY = new double[4];
         obb.writeCorners(obbCornersX, obbCornersY);
         double[] rectErr = polygonEdgeErrors(qx, qy, RESAMPLE_N, obbCornersX, obbCornersY, 4);
-        boolean rectValid = (vn == 4 || obbFill >= 0.84)
-                && rectErr[0] <= Math.max(8.5, 0.095 * diag)
-                && rectErr[1] <= Math.max(4.8, 0.052 * diag);
+        boolean rectValid = (vn == 4 || vn == 5 || obbFill >= 0.79)
+                && rectErr[0] <= Math.max(11.0, 0.125 * diag)
+                && rectErr[1] <= Math.max(6.2, 0.068 * diag);
 
         EllipseFit ell = fitPcaEllipse(qx, qy, RESAMPLE_N);
         boolean ellValid = ell != null

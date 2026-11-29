@@ -37,8 +37,10 @@ public final class HardwareProfile {
     private static final String KEY_ONBOARDING_SEEN = "onboarding_v12_seen";
     private static final String KEY_LANG_OVERRIDE = "lang_override_code";
     private static final String KEY_RECENT_COLORS = "recent_colors_csv";
+    private static final String KEY_SAVED_COLORS = "saved_custom_colors_csv";
 
     public static final int MAX_RECENT_COLORS = 6;
+    public static final int MAX_SAVED_COLORS = 12;
 
     // 5 posiciones permitidas para la píldora: incrustada arriba en el menú o en las 4 esquinas.
     public static final int PILL_TOP_DOCKED = 0;
@@ -306,5 +308,50 @@ public final class HardwareProfile {
             }
         }
         prefs.edit().putString(KEY_RECENT_COLORS, sb.toString()).apply();
+    }
+
+    // ---- Colores personalizados guardados por el usuario (Fase 4) ----
+
+    public List<Integer> getSavedColors() {
+        List<Integer> out = new ArrayList<>();
+        String raw = prefs.getString(KEY_SAVED_COLORS, null);
+        if (raw == null || raw.isEmpty()) return out;
+        for (String part : raw.split(",")) {
+            if (part.isEmpty()) continue;
+            try {
+                int argb = (int) Long.parseLong(part.trim(), 16);
+                out.add(argb | 0xFF000000);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return out;
+    }
+
+    public void addSavedColor(int argb) {
+        int opaque = argb | 0xFF000000;
+        List<Integer> list = getSavedColors();
+        list.remove(Integer.valueOf(opaque));
+        list.add(0, opaque);
+        while (list.size() > MAX_SAVED_COLORS) {
+            list.remove(list.size() - 1);
+        }
+        saveCustomColors(list);
+    }
+
+    public void removeSavedColor(int argb) {
+        int opaque = argb | 0xFF000000;
+        List<Integer> list = getSavedColors();
+        if (list.remove(Integer.valueOf(opaque))) {
+            saveCustomColors(list);
+        }
+    }
+
+    private void saveCustomColors(List<Integer> colors) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < colors.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(Integer.toHexString(colors.get(i)));
+        }
+        prefs.edit().putString(KEY_SAVED_COLORS, sb.toString()).apply();
     }
 }

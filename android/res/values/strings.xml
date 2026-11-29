@@ -172,4 +172,19 @@
     <string name="library_section_actions">Actions</string>
     <string name="library_filter_all">All notebooks</string>
     <string name="library_filter_recent">Recent</string>
+
+    <!-- Fase 4: Paleta libre HSV, colores guardados, Gotero e interlineado/cuadrícula -->
+    <string name="template_section_spacing">Spacing / Cell size</string>
+    <string name="color_picker_title">Custom color</string>
+    <string name="color_apply">Use color</string>
+    <string name="color_save_swatch">+ Save</string>
+    <string name="color_eyedropper">Eyedropper</string>
+    <string name="sao_custom_color">+ Color</string>
+    <string name="color_section_useful">Useful colors</string>
+    <string name="color_section_saved">Saved colors (long-press to remove)</string>
+    <string name="color_saved_empty">Tap + Save to keep your favorite colors here.</string>
+    <string name="eyedropper_hint">Touch any color on the page</string>
+    <string name="notice_color_picked">Color picked from page.</string>
+    <string name="menu_custom_color">Custom color palette</string>
+    <string name="menu_eyedropper">Eyedropper (pick color)</string>
 </resources>

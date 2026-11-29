@@ -40,6 +40,8 @@ public final class SaoRadialOverlay {
         void onSelectOpacity(float opacity);
         void onSetEraserPrecisionMode(boolean precisionMode);
         void onColorDropFill(ColorToken token, float dropScreenX, float dropScreenY);
+        void onRequestCustomColorPicker();
+        void onRequestEyedropper();
         void onRequestClose();
     }
 
@@ -90,6 +92,8 @@ public final class SaoRadialOverlay {
     private String lblLasso = "Lazo";
     private String lblPrecShort = "Prec.";
     private String lblStrokeShort = "Trazo";
+    private String lblCustomColor = "+ Color";
+    private String lblEyedropper = "Gotero";
 
     // Pinceles y geometrías pre-alojados (cero asignaciones en onDraw a 144 Hz).
     private final Paint backdropPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -188,6 +192,11 @@ public final class SaoRadialOverlay {
         this.lblLasso = lasso;
         this.lblPrecShort = precShort;
         this.lblStrokeShort = strokeShort;
+    }
+
+    public void setColorActionLabels(String customColor, String eyedropper) {
+        this.lblCustomColor = customColor;
+        this.lblEyedropper = eyedropper;
     }
 
     public void syncState(
@@ -453,6 +462,14 @@ public final class SaoRadialOverlay {
         } else if (n.kind == 6) {
             precisionEraserMode = n.boolFlag;
             callback.onSetEraserPrecisionMode(n.boolFlag);
+        } else if (n.kind == 7) {
+            paletteExpanded = false;
+            callback.onRequestClose();
+            callback.onRequestCustomColorPicker();
+        } else if (n.kind == 8) {
+            paletteExpanded = false;
+            callback.onRequestClose();
+            callback.onRequestEyedropper();
         }
     }
 
@@ -656,6 +673,19 @@ public final class SaoRadialOverlay {
             iconPaint.setAlpha(a255);
             Enums.ToolType erIcon = n.boolFlag ? Enums.ToolType.PRECISION_ERASER : Enums.ToolType.STROKE_ERASER;
             drawToolGlyph(canvas, erIcon, n.x, n.y, n.r * 0.56f);
+        } else if (n.kind == 7 || n.kind == 8) {
+            // Chips de acción en la paleta expandida (+ Color libre y Gotero).
+            float pillW = 36f * effDensity;
+            float pillH = 14.5f * effDensity;
+            scratchRect.set(n.x - pillW, n.y - pillH, n.x + pillW, n.y + pillH);
+            nodeFillPaint.setColor(n.kind == 7 ? 0xFF3E2620 : 0xFF282522);
+            nodeFillPaint.setAlpha(a255);
+            canvas.drawRoundRect(scratchRect, pillH, pillH, nodeFillPaint);
+            canvas.drawRoundRect(scratchRect, pillH, pillH, n.kind == 7 ? accentStroke : strokeHairline);
+            labelPaint.setAlpha(a255);
+            labelPaint.setColor(0xFFFFFBF6);
+            canvas.drawText(n.kind == 7 ? lblCustomColor : lblEyedropper,
+                    n.x, n.y + 3.5f * effDensity, labelPaint);
         }
     }
 
@@ -710,6 +740,20 @@ public final class SaoRadialOverlay {
                 cn.r = nodeR;
                 nodes.add(cn);
             }
+            // Acciones rápidas de Fase 4 en la parte inferior de la paleta expandida (+ Color libre y Gotero).
+            RadialNode customNode = new RadialNode();
+            customNode.kind = 7;
+            customNode.x = centerX - 44f * effDensity;
+            customNode.y = centerY + 142f * effDensity;
+            customNode.r = 26f * effDensity;
+            nodes.add(customNode);
+
+            RadialNode dropperNode = new RadialNode();
+            dropperNode.kind = 8;
+            dropperNode.x = centerX + 44f * effDensity;
+            dropperNode.y = centerY + 142f * effDensity;
+            dropperNode.r = 26f * effDensity;
+            nodes.add(dropperNode);
             return;
         }
 

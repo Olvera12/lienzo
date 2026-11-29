@@ -63,20 +63,27 @@ public final class Enums {
     }
 
     /**
-     * Tamaños predefinidos de celda para las plantillas (especialmente cuadrícula Kanji).
+     * Tamaños predefinidos de espaciado/celda por página para todas las plantillas
+     * (renglones, cuadrícula, puntos y cuadrícula Kanji).
      */
     public enum CellSizePreset {
-        SMALL(0, 36.0f),
-        MEDIUM(1, 48.0f),
-        LARGE(2, 60.0f);
+        SMALL(0, 36.0f, 18.0f, 14.0f),
+        MEDIUM(1, 48.0f, 24.0f, 18.0f),
+        LARGE(2, 60.0f, 34.0f, 28.0f);
 
         public final int code;
         /** Tamaño de celda canónico en puntos PDF (1 pt = 1/72 pulgada). */
         public final float kanjiCellPt;
+        /** Interlineado para plantilla de renglones (pt). */
+        public final float ruledSpacingPt;
+        /** Tamaño de celda para cuadrícula y puntos (pt). */
+        public final float gridSpacingPt;
 
-        CellSizePreset(int code, float kanjiCellPt) {
+        CellSizePreset(int code, float kanjiCellPt, float ruledSpacingPt, float gridSpacingPt) {
             this.code = code;
             this.kanjiCellPt = kanjiCellPt;
+            this.ruledSpacingPt = ruledSpacingPt;
+            this.gridSpacingPt = gridSpacingPt;
         }
 
         public static CellSizePreset fromCode(int code) {

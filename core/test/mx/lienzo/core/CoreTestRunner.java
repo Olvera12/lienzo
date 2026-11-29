@@ -63,6 +63,7 @@ public final class CoreTestRunner {
         testBinaryCodecV11PayloadFillsTextBoxAndUnknownPreservation();
         testNotebookMetaCoverModesAndDefaults();
         testThickStrokeRoundJoinsAndStraightLineCollinearity();
+        testOvershotSquareSmartShapeAndTemplateSpacing();
 
         System.out.println("CoreTestRunner OK: " + passed + " pruebas aprobadas sin fallos.");
     }
@@ -802,6 +803,42 @@ public final class CoreTestRunner {
             double err = Math.sqrt(StrokeHitTest.pointToSegmentDistSq(px, py, ax, ay, bx, by));
             assertTrue(err < 0.01, "Todos los puntos de la línea ajustada deben ser colineales (err=" + err + ")");
         }
+        passed++;
+    }
+
+    private static void testOvershotSquareSmartShapeAndTemplateSpacing() {
+        // 1. Cuadrado dibujado a mano que se pasa ~26 pt de la esquina inicial al cerrar:
+        //    SmartShapeRecognizer debe recortar la cola sobrante y reconocerlo como RECTANGLE.
+        LiveStrokeBuffer buf = new LiveStrokeBuffer();
+        buf.begin(Enums.ToolType.PEN, ColorToken.adaptivePrimary(), 3.2f, 1.0f, 0.0, 0.0, 0.7f, 0L);
+        long t = 10L;
+        for (int i = 1; i <= 10; i++) {
+            buf.appendSample(i * 10.0, Math.sin(i * 0.5) * 1.5, 0.7f, t += 10L);
+        }
+        for (int i = 1; i <= 10; i++) {
+            buf.appendSample(100.0 + Math.cos(i * 0.4) * 1.5, i * 10.0, 0.7f, t += 10L);
+        }
+        for (int i = 1; i <= 10; i++) {
+            buf.appendSample(100.0 - i * 10.0, 100.0 + Math.sin(i * 0.5) * 1.5, 0.7f, t += 10L);
+        }
+        for (int i = 1; i <= 10; i++) {
+            buf.appendSample(Math.cos(i * 0.5) * 1.5, 100.0 - i * 10.0, 0.7f, t += 10L);
+        }
+        // Cola sobrante de ~26 pt cruzando el inicio (0,0) hacia la derecha-arriba.
+        for (int i = 1; i <= 4; i++) {
+            buf.appendSample(i * 6.5, -i * 1.2, 0.65f, t += 10L);
+        }
+        SmartShapeRecognizer.Result res = SmartShapeRecognizer.recognize(buf.sealToStroke());
+        assertTrue(res.kind == SmartShapeRecognizer.ShapeKind.RECTANGLE && res.strokes.size() == 1,
+                "Cuadrado con cola sobrante debe reconocerse como RECTANGLE (obtenido=" + res.kind + ")");
+
+        // 2. Verificar que los presets de interlineado y cuadrícula crecen de SMALL < MEDIUM < LARGE.
+        assertTrue(Enums.CellSizePreset.SMALL.ruledSpacingPt < Enums.CellSizePreset.MEDIUM.ruledSpacingPt
+                && Enums.CellSizePreset.MEDIUM.ruledSpacingPt < Enums.CellSizePreset.LARGE.ruledSpacingPt,
+                "Interlineado rayado debe crecer SMALL < MEDIUM < LARGE");
+        assertTrue(Enums.CellSizePreset.SMALL.gridSpacingPt < Enums.CellSizePreset.MEDIUM.gridSpacingPt
+                && Enums.CellSizePreset.MEDIUM.gridSpacingPt < Enums.CellSizePreset.LARGE.gridSpacingPt,
+                "Tamaño de cuadrícula/puntos debe crecer SMALL < MEDIUM < LARGE");
         passed++;
     }
 
